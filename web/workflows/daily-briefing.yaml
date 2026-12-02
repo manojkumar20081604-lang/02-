@@ -1,0 +1,13 @@
+name: daily-briefing
+description: Review recent notes and produce a short daily briefing, then send it to Telegram.
+schedule: "0 8 * * *"
+
+steps:
+  - action: agent
+    prompt: >
+      Give me a short daily briefing for {{now}}. Use list_notes to review my saved
+      notes, mention anything time-sensitive, then suggest the top three things I
+      should focus on today. Keep it under 120 words.
+
+  - action: telegram
+    message: "{{steps.0.output}}"

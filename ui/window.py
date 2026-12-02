@@ -1,0 +1,530 @@
+import html
+import threading
+import time
+from typing import Any
+
+from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMessageBox,
+    QPushButton,
+    QTabWidget,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from config import settings
+from tasks.runner import TaskRunner
+from ui.settings import SettingsDialog
+from ui.tasks import TasksDialog
+
+
+class ConfirmationBridge(QObject):
+    requested = Signal(str)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._event = threading.Event()
+        self._answer = False
+
+    def __call__(self, prompt: str) -> bool:
+        self._answer = False
+        self._event.clear()
+        self.requested.emit(prompt)
+        if not self._event.wait(timeout=120):
+            return False
+        return self._answer
+
+    def respond(self, approved: bool) -> None:
+        self._answer = approved
+        self._event.set()
+
+
+class ActivityBridge(QObject):
+    event = Signal(object)
+
+
+class AgentWorker(QThread):
+    reply_ready = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, agent, text: str, session: str, events: ActivityBridge) -> None:
+        super().__init__()
+        self.agent = agent
+        self.text = text
+        self.session = session
+        self.events = events
+        self.cancel_event = threading.Event()
+
+    def run(self) -> None:
+        try:
+            reply = self.agent.run(
+                self.text,
+                self.session,
+                event_callback=self.events.event.emit,
+                cancel_event=self.cancel_event,
+            )
+            self.reply_ready.emit(reply)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+    def stop(self) -> None:
+        self.cancel_event.set()
+
+
+class MemoryDialog(QDialog):
+    def __init__(self, memory, parent=None) -> None:
+        super().__init__(parent)
+        self.memory = memory
+        self.setWindowTitle(f"{settings.assistant_name} memory")
+        self.resize(560, 460)
+
+        layout = QVBoxLayout(self)
+        self.tabs = QTabWidget()
+
+        facts_tab = QWidget()
+        facts_layout = QVBoxLayout(facts_tab)
+        self.fact_count = QLabel()
+        facts_layout.addWidget(self.fact_count)
+        self.facts = QListWidget()
+        facts_layout.addWidget(self.facts, 1)
+        self.tabs.addTab(facts_tab, "Facts")
+
+        notes_tab = QWidget()
+        notes_layout = QVBoxLayout(notes_tab)
+        self.note_count = QLabel()
+        notes_layout.addWidget(self.note_count)
+        self.notes = QListWidget()
+        notes_layout.addWidget(self.notes, 1)
+        self.tabs.addTab(notes_tab, "Notes")
+
+        layout.addWidget(self.tabs, 1)
+
+        buttons = QHBoxLayout()
+        self.refresh_button = QPushButton("Refresh")
+        self.refresh_button.clicked.connect(self.refresh)
+        self.forget_button = QPushButton("Forget selected fact")
+        self.forget_button.clicked.connect(self.forget_selected)
+        close_button = QPushButton("Close")
+        close_button.clicked.connect(self.accept)
+        buttons.addWidget(self.refresh_button)
+        buttons.addWidget(self.forget_button)
+        buttons.addStretch(1)
+        buttons.addWidget(close_button)
+        layout.addLayout(buttons)
+
+        self.refresh()
+
+    def refresh(self) -> None:
+        self.facts.clear()
+        for fact in self.memory.list_facts(200):
+            item = QListWidgetItem(f"{fact['key']}: {fact['value']}")
+            item.setData(Qt.ItemDataRole.UserRole, fact["key"])
+            item.setToolTip(f"updated {fact['updated_at']}")
+            self.facts.addItem(item)
+        self.fact_count.setText(f"{self.facts.count()} stored fact(s)")
+
+        self.notes.clear()
+        for note in self.memory.list_notes(50):
+            item = QListWidgetItem(f"[{note['created_at']}] {note['content']}")
+            item.setToolTip(note["content"])
+            self.notes.addItem(item)
+        self.note_count.setText(f"{self.notes.count()} note(s)")
+
+    def forget_selected(self) -> None:
+        item = self.facts.currentItem()
+        if item is None:
+            QMessageBox.information(self, "Memory", "Select a fact first.")
+            return
+
+        key = item.data(Qt.ItemDataRole.UserRole)
+        answer = QMessageBox.question(
+            self,
+            "Forget fact",
+            f"Forget '{key}'?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.memory.forget_fact(key)
+            self.refresh()
+
+
+class ChatWindow(QWidget):
+    def __init__(
+        self, agent, session: str = "ui", auto_resume: bool = False
+    ) -> None:
+        super().__init__()
+        self.agent = agent
+        self.session = session
+        self.auto_resume = auto_resume
+        self.worker: AgentWorker | None = None
+
+        self.bridge = ConfirmationBridge()
+        self.bridge.requested.connect(self.ask_permission)
+        self.agent.registry.confirmer = self.bridge
+
+        self.events = ActivityBridge()
+        self.events.event.connect(self.on_activity)
+
+        self.task_events = ActivityBridge()
+        self.task_events.event.connect(self.on_task_event)
+        self.tasks = TaskRunner(
+            self.agent.memory,
+            self.agent.registry,
+            on_event=self._emit_task_event,
+        )
+
+        self.setWindowTitle(f"{settings.assistant_name} - Chat")
+        self.resize(900, 680)
+
+        layout = QVBoxLayout(self)
+        body = QHBoxLayout()
+
+        left = QVBoxLayout()
+        self.chat = QTextEdit()
+        self.chat.setReadOnly(True)
+        left.addWidget(self.chat, 1)
+
+        row = QHBoxLayout()
+        self.input = QLineEdit()
+        self.input.setPlaceholderText(f"Ask {settings.assistant_name}...")
+        self.input.returnPressed.connect(self.send)
+        self.send_button = QPushButton("Send")
+        self.send_button.clicked.connect(self.send)
+        self.background_button = QPushButton("Background")
+        self.background_button.clicked.connect(self.start_background)
+        self.stop_button = QPushButton("Stop")
+        self.stop_button.setEnabled(False)
+        self.stop_button.clicked.connect(self.stop)
+        self.memory_button = QPushButton("Memory")
+        self.memory_button.clicked.connect(self.open_memory)
+        self.settings_button = QPushButton("Settings")
+        self.settings_button.clicked.connect(self.open_settings)
+        row.addWidget(self.input, 1)
+        row.addWidget(self.send_button)
+        row.addWidget(self.background_button)
+        row.addWidget(self.stop_button)
+        row.addWidget(self.memory_button)
+        row.addWidget(self.settings_button)
+        left.addLayout(row)
+
+        body.addLayout(left, 3)
+
+        right = QVBoxLayout()
+        right.addWidget(QLabel("Activity"))
+        self.activity = QTextEdit()
+        self.activity.setReadOnly(True)
+        self.activity.setPlaceholderText("Tool calls and results appear here.")
+        self.activity.setStyleSheet(
+            "font-family: Consolas, 'Courier New', monospace; font-size: 9pt;"
+        )
+        self.activity.document().setMaximumBlockCount(500)
+        right.addWidget(self.activity, 1)
+        body.addLayout(right, 2)
+
+        layout.addLayout(body, 1)
+
+        self.status = QLabel("Ready")
+        status_row = QHBoxLayout()
+        status_row.addWidget(self.status)
+        status_row.addStretch(1)
+        self.tasks_button = QPushButton("Tasks")
+        self.tasks_button.clicked.connect(self.open_tasks)
+        status_row.addWidget(self.tasks_button)
+        layout.addLayout(status_row)
+
+        for message in self.agent.memory.get_history(self.session, 20):
+            label = "You" if message["role"] == "user" else settings.assistant_name
+            self.append(label, message["content"])
+
+    def ask_permission(self, prompt: str) -> None:
+        answer = QMessageBox.question(
+            self,
+            f"{settings.assistant_name} needs permission",
+            prompt,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        self.bridge.respond(answer == QMessageBox.StandardButton.Yes)
+
+    def append(self, label: str, text: str) -> None:
+        safe = html.escape(text).replace("\n", "<br>")
+        self.chat.append(f"<b>{html.escape(label)}</b><br>{safe}<br>")
+        scrollbar = self.chat.verticalScrollBar()
+        scrollbar.setValue(scrollbar.maximum())
+
+    def append_activity(self, text: str, color: str = "#9aa7b8") -> None:
+        safe = html.escape(text).replace("\n", "<br>")
+        self.activity.append(f'<span style="color:{color}">{safe}</span>')
+        scrollbar = self.activity.verticalScrollBar()
+        scrollbar.setValue(scrollbar.maximum())
+
+    def on_activity(self, event: Any) -> None:
+        if not isinstance(event, dict):
+            return
+
+        kind = event.get("type")
+        name = str(event.get("name", "?"))
+        stamp = time.strftime("%H:%M:%S")
+
+        if kind == "plan":
+            steps = event.get("steps", [])
+            label = "fallback plan" if event.get("fallback") else "plan"
+            self.append_activity(f"[{stamp}] {label}: {len(steps)} step(s)", "#c9d1d9")
+            for number, step in enumerate(steps, 1):
+                self.append_activity(f"  {number}. {step}", "#c9d1d9")
+        elif kind == "step_start":
+            index = int(event.get("index", 0)) + 1
+            total = event.get("total", "?")
+            goal = str(event.get("goal", ""))
+            self.append_activity(f"[{stamp}] step {index}/{total}: {goal}", "#4da3ff")
+        elif kind == "step_retry":
+            index = int(event.get("index", 0)) + 1
+            attempt = event.get("attempt", "?")
+            reason = str(event.get("reason", ""))
+            if len(reason) > 240:
+                reason = f"{reason[:240]}..."
+            self.append_activity(
+                f"   retry step {index} as attempt {attempt}: {reason}",
+                "#f2c94c",
+            )
+        elif kind == "step_result":
+            index = int(event.get("index", 0)) + 1
+            status = str(event.get("status", "done"))
+            observation = str(event.get("observation", ""))
+            if len(observation) > 300:
+                observation = f"{observation[:300]}..."
+            colors = {
+                "done": "#6fcf97",
+                "unverified": "#f2c94c",
+                "budget": "#f2c94c",
+                "failed": "#eb5757",
+                "cancelled": "#eb5757",
+            }
+            self.append_activity(
+                f"   step {index} {status}: {observation}",
+                colors.get(status, "#9aa7b8"),
+            )
+        elif kind == "task_failed":
+            self.append_activity(
+                f"   task failed: {event.get('message', '')}", "#eb5757"
+            )
+        elif kind == "budget_exhausted":
+            completed = event.get("completed", 0)
+            self.append_activity(
+                f"   time budget reached after {completed} step(s)", "#f2c94c"
+            )
+        elif kind == "tool_start":
+            arguments = str(event.get("arguments", {}))
+            if len(arguments) > 240:
+                arguments = f"{arguments[:240]}..."
+            self.append_activity(f"[{stamp}] -> {name} {arguments}", "#4da3ff")
+        elif kind == "tool_result":
+            status = str(event.get("status", "done"))
+            result = str(event.get("result", ""))
+            if len(result) > 300:
+                result = f"{result[:300]}..."
+            colors = {
+                "done": "#6fcf97",
+                "started": "#6fcf97",
+                "unverified": "#f2c94c",
+                "ask": "#f2c94c",
+                "failed": "#eb5757",
+            }
+            self.append_activity(
+                f"   {status}: {result}",
+                colors.get(status, "#9aa7b8"),
+            )
+        elif kind == "tool_skip":
+            self.append_activity(f"   repeat skipped: {name}", "#9aa7b8")
+        elif kind == "cancelled":
+            self.append_activity("   stopped by user", "#eb5757")
+
+    def _emit_task_event(self, task_id: int, event: dict) -> None:
+        self.task_events.event.emit((task_id, event))
+
+    def on_task_event(self, payload: Any) -> None:
+        if not isinstance(payload, tuple) or len(payload) != 2:
+            return
+        task_id, event = payload
+        if not isinstance(event, dict):
+            return
+
+        kind = event.get("type")
+        stamp = time.strftime("%H:%M:%S")
+
+        if kind == "task_finished":
+            status = str(event.get("status", "done"))
+            answer = str(event.get("answer", ""))
+            if len(answer) > 600:
+                answer = f"{answer[:600]}..."
+            colors = {
+                "done": "#6fcf97",
+                "unverified": "#f2c94c",
+                "budget": "#f2c94c",
+                "failed": "#eb5757",
+                "cancelled": "#eb5757",
+            }
+            self.append_activity(
+                f"[{stamp}] bg#{task_id} {status}: {answer}",
+                colors.get(status, "#9aa7b8"),
+            )
+            self.append(
+                settings.assistant_name,
+                f"Background task #{task_id} {status}:\n{answer}",
+            )
+            if self.worker is None:
+                self.status.setText("Ready")
+            if self.auto_resume:
+                QTimer.singleShot(250, self._resume_next_interrupted)
+        elif kind == "plan":
+            steps = event.get("steps", [])
+            self.append_activity(
+                f"[{stamp}] bg#{task_id} plan: {len(steps)} step(s)",
+                "#c9d1d9",
+            )
+        elif kind == "step_start":
+            index = int(event.get("index", 0)) + 1
+            total = event.get("total", "?")
+            goal = str(event.get("goal", ""))
+            self.append_activity(
+                f"   bg#{task_id} step {index}/{total}: {goal}",
+                "#4da3ff",
+            )
+        elif kind == "step_result":
+            index = int(event.get("index", 0)) + 1
+            status = str(event.get("status", "done"))
+            observation = str(event.get("observation", ""))
+            if len(observation) > 300:
+                observation = f"{observation[:300]}..."
+            self.append_activity(
+                f"   bg#{task_id} step {index} {status}: {observation}",
+                "#9aa7b8",
+            )
+        elif kind == "task_failed":
+            self.append_activity(
+                f"   bg#{task_id} task failed: {event.get('message', '')}",
+                "#eb5757",
+            )
+        elif kind == "budget_exhausted":
+            completed = event.get("completed", 0)
+            self.append_activity(
+                f"   bg#{task_id} time budget reached after {completed} step(s)",
+                "#f2c94c",
+            )
+
+    def start_background(self) -> None:
+        text = self.input.text().strip()
+        if not text:
+            return
+        try:
+            task_id = self.tasks.start(text)
+        except Exception as exc:
+            QMessageBox.information(self, "Background task", str(exc))
+            return
+
+        self.input.clear()
+        self.append_activity(
+            f"[{time.strftime('%H:%M:%S')}] background task #{task_id} started: {text}",
+            "#4da3ff",
+        )
+        if self.worker is None:
+            self.status.setText(f"Background task #{task_id} running")
+
+    def open_tasks(self) -> None:
+        TasksDialog(self.tasks, self).exec()
+
+    def _resume_next_interrupted(self) -> None:
+        if not self.auto_resume:
+            return
+        task_id = self.tasks.resume_next_interrupted()
+        if task_id is None:
+            return
+        self.append_activity(
+            f"[{time.strftime('%H:%M:%S')}] resumed interrupted task #{task_id}",
+            "#f2c94c",
+        )
+        if self.worker is None:
+            self.status.setText(f"Resumed task #{task_id}")
+
+    def send(self) -> None:
+        text = self.input.text().strip()
+        if not text or self.worker is not None:
+            return
+
+        self.input.clear()
+        self.append("You", text)
+        self.append_activity(
+            f"[{time.strftime('%H:%M:%S')}] request: {text}", "#c9d1d9"
+        )
+        self.send_button.setEnabled(False)
+        self.stop_button.setEnabled(True)
+        self.status.setText("Thinking...")
+
+        self.worker = AgentWorker(self.agent, text, self.session, self.events)
+        self.worker.reply_ready.connect(self.on_reply)
+        self.worker.failed.connect(self.on_error)
+        self.worker.finished.connect(self.on_done)
+        self.worker.start()
+
+    def stop(self) -> None:
+        if self.worker is None:
+            return
+        self.worker.stop()
+        self.stop_button.setEnabled(False)
+        self.status.setText("Stopping...")
+
+    def open_memory(self) -> None:
+        MemoryDialog(self.agent.memory, self).exec()
+
+    def open_settings(self) -> None:
+        SettingsDialog(self).exec()
+
+    def on_reply(self, text: str) -> None:
+        self.append(settings.assistant_name, text)
+        self.status.setText("Ready")
+
+    def on_error(self, text: str) -> None:
+        self.append(f"{settings.assistant_name} (error)", text)
+        self.status.setText("Error")
+
+    def on_done(self) -> None:
+        self.worker = None
+        self.send_button.setEnabled(True)
+        self.stop_button.setEnabled(False)
+
+    def closeEvent(self, event) -> None:
+        if self.worker is not None:
+            self.worker.stop()
+            if not self.worker.wait(2000):
+                self.status.setText("Waiting for the current step to stop...")
+                event.ignore()
+                return
+        super().closeEvent(event)
+
+
+def run_ui(agent, pet: bool = False) -> int:
+    app = QApplication.instance() or QApplication([])
+    window = ChatWindow(agent, auto_resume=True)
+
+    if pet:
+        from ui.pet import PetWindow
+
+        app.setQuitOnLastWindowClosed(False)
+        pet_window = PetWindow(window)
+        app.assistant_pet = pet_window
+        app.assistant_chat = window
+        pet_window.show()
+    else:
+        window.show()
+
+    QTimer.singleShot(500, window._resume_next_interrupted)
+    return app.exec()

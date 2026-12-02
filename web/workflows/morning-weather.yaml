@@ -1,0 +1,13 @@
+name: morning-weather
+description: Fetch the local weather and write a friendly morning note.
+schedule: "30 7 * * *"
+
+steps:
+  - action: http
+    url: https://wttr.in/?format=3
+
+  - action: agent
+    prompt: >
+      The current weather report is: {{steps.0.output}}
+      Write a single friendly morning greeting for the user, mention what to wear,
+      and save it as a note using the save_note tool. Reply with the greeting only.

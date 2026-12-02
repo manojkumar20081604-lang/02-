@@ -1,0 +1,179 @@
+import argparse
+import logging
+import sys
+
+from rich.console import Console
+from rich.panel import Panel
+from rich.prompt import Prompt
+
+from agent.orchestrator import Orchestrator
+from brain import llm
+from brain.memory import Memory
+from config import settings
+from tools.browser import browser_tools
+from tools.files import file_tools, undo_tools
+from tools.notes import note_tools
+from tools.obs import obs_tools
+from tools.plugins import load_plugins
+from tools.registry import ToolRegistry
+from tools.system import system_tools
+from tools.web import web_tools
+from undo.journal import UndoJournal
+
+console = Console()
+
+
+def cli_confirm(prompt: str) -> bool:
+    answer = Prompt.ask(f"[yellow]{prompt}[/yellow]", choices=["y", "n"], default="n")
+    return answer == "y"
+
+
+def build_agent(confirmer=cli_confirm) -> tuple[Orchestrator, Memory]:
+    memory = Memory(settings.db_path)
+    memory.init()
+    journal = UndoJournal(settings.db_path)
+    journal.init()
+    interrupted = memory.mark_interrupted_tasks()
+    if interrupted:
+        logging.getLogger(__name__).warning(
+            "marked %s interrupted background task(s)", interrupted
+        )
+
+    registry = ToolRegistry(
+        tools=[
+            *system_tools(),
+            *browser_tools(),
+            *note_tools(memory),
+            *file_tools(journal),
+            *undo_tools(journal),
+            *web_tools(),
+            *obs_tools(),
+        ],
+        confirmer=confirmer,
+        log_action=memory.log_action,
+    )
+    loaded = load_plugins(registry, settings.plugins_dir)
+    if loaded:
+        logging.getLogger(__name__).info("plugins loaded: %s", ", ".join(loaded))
+
+    return Orchestrator(memory=memory, registry=registry), memory
+
+
+def run_cli(agent: Orchestrator, session: str, voice: bool) -> None:
+    console.print(
+        Panel.fit(
+            f"{settings.assistant_name} online. Model: {settings.model}\nType 'exit' to quit.",
+            title=settings.assistant_name,
+            border_style="cyan",
+        )
+    )
+
+    listen = None
+    speak = None
+    if voice:
+        if not settings.vosk_model_dir.is_dir():
+            console.print(f"[red]Voice model missing:[/red] {settings.vosk_model_dir}")
+            console.print("Run: .venv\\Scripts\\python.exe -m voice.setup")
+            voice = False
+        else:
+            try:
+                from voice.listen import listen
+                from voice.speak import speak
+            except Exception as exc:
+                console.print(f"[red]Voice mode unavailable:[/red] {exc}")
+                voice = False
+
+    while True:
+        try:
+            if voice and listen:
+                if settings.wake_required:
+                    console.print(
+                        f"[dim]Listening for '{settings.wake_word}'...[/dim]"
+                    )
+                else:
+                    console.print("[dim]Listening...[/dim]")
+                try:
+                    user_text = listen()
+                except Exception as exc:
+                    console.print(f"[red]Voice input failed:[/red] {exc}")
+                    voice = False
+                    continue
+                if not user_text.strip():
+                    continue
+                console.print(f"[bold cyan]You:[/bold cyan] {user_text}")
+            else:
+                user_text = Prompt.ask("[bold cyan]You[/bold cyan]")
+        except (KeyboardInterrupt, EOFError):
+            console.print("\n[dim]Bye.[/dim]")
+            break
+
+        if user_text.strip().lower() in {"exit", "quit"}:
+            break
+        if not user_text.strip():
+            continue
+
+        console.print("[dim]Thinking...[/dim]")
+        try:
+            reply = agent.run(user_text, session=session)
+        except KeyboardInterrupt:
+            console.print("\n[yellow]Stopped.[/yellow]")
+            continue
+        except Exception as exc:
+            console.print(f"[red]Error:[/red] {exc}")
+            continue
+
+        console.print(Panel(reply, title=settings.assistant_name, border_style="cyan"))
+
+        if voice and speak:
+            try:
+                speak(reply)
+            except Exception as exc:
+                console.print(f"[red]Speech failed:[/red] {exc}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description=f"{settings.assistant_name} local desktop assistant"
+    )
+    parser.add_argument("--session", default="cli", help="conversation session name")
+    parser.add_argument("--voice", action="store_true", help="enable microphone and speech")
+    parser.add_argument("--ui", action="store_true", help="launch the desktop window")
+    parser.add_argument("--pet", action="store_true", help="launch the floating desktop pet")
+    parser.add_argument("--clear", action="store_true", help="clear session history first")
+    args = parser.parse_args()
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+    online, models = llm.health()
+    if not online:
+        console.print(f"[red]Ollama offline:[/red] {models[0] if models else 'unknown error'}")
+        console.print("Start Ollama, then try again.")
+        sys.exit(1)
+
+    console.print(f"[green]Ollama online.[/green] Model: [bold]{settings.model}[/bold]")
+    if settings.model not in models:
+        console.print(
+            f"[yellow]Model '{settings.model}' is not pulled yet. "
+            f"Run: ollama pull {settings.model}[/yellow]"
+        )
+
+    agent, memory = build_agent()
+
+    if args.clear:
+        memory.clear_session(args.session)
+
+    if args.ui or args.pet:
+        try:
+            from ui.window import run_ui
+        except ImportError as exc:
+            console.print(f"[red]UI unavailable:[/red] {exc}")
+            console.print("Install it with: pip install PySide6")
+            sys.exit(1)
+        run_ui(agent, pet=args.pet)
+    else:
+        run_cli(agent, args.session, args.voice)
+
+
+if __name__ == "__main__":
+    main()

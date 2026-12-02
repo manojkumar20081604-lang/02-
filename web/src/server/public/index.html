@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Dexter</title>
+    <style>
+      :root {
+        --bg: #0b0f14;
+        --panel: #121821;
+        --border: #1f2a37;
+        --text: #e6edf3;
+        --muted: #8b98a5;
+        --accent: #4da3ff;
+        --ok: #3fb950;
+        --err: #f85149;
+      }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; }
+      body {
+        margin: 0;
+        font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        display: flex;
+        flex-direction: column;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 22px;
+        padding: 14px 20px;
+        border-bottom: 1px solid var(--border);
+      }
+      h1 { font-size: 17px; margin: 0; letter-spacing: 0.4px; }
+      nav { display: flex; gap: 6px; }
+      nav button {
+        background: transparent;
+        color: var(--muted);
+        border: 1px solid transparent;
+        padding: 6px 12px;
+        border-radius: 8px;
+        cursor: pointer;
+        font-size: 14px;
+      }
+      nav button.active { color: var(--text); border-color: var(--border); background: var(--panel); }
+      .badge {
+        margin-left: auto;
+        font-size: 12px;
+        color: var(--muted);
+        border: 1px solid var(--border);
+        padding: 4px 10px;
+        border-radius: 999px;
+      }
+      .badge.ok { color: var(--ok); border-color: #1c3a24; }
+      .badge.err { color: var(--err); border-color: #4a1f1f; }
+      main { flex: 1; min-height: 0; padding: 20px; }
+      section { height: 100%; display: flex; flex-direction: column; gap: 12px; }
+      section[hidden] { display: none; }
+      #messages { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding-right: 6px; }
+      .msg { max-width: 80%; padding: 10px 14px; border-radius: 12px; font-size: 14px; line-height: 1.45; white-space: pre-wrap; }
+      .msg.user { align-self: flex-end; background: #17304d; }
+      .msg.assistant { align-self: flex-start; background: var(--panel); border: 1px solid var(--border); }
+      .meta { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+      form { display: flex; gap: 8px; }
+      input[type="text"] {
+        flex: 1;
+        background: var(--panel);
+        color: var(--text);
+        border: 1px solid var(--border);
+        padding: 12px 14px;
+        border-radius: 10px;
+        font-size: 14px;
+        outline: none;
+      }
+      input[type="text"]:focus { border-color: var(--accent); }
+      .primary {
+        background: var(--accent);
+        color: #04121f;
+        border: 0;
+        padding: 0 18px;
+        border-radius: 10px;
+        font-weight: 600;
+        font-size: 14px;
+        cursor: pointer;
+      }
+      .primary:disabled { opacity: 0.5; cursor: default; }
+      .ghost {
+        background: transparent;
+        color: var(--muted);
+        border: 1px solid var(--border);
+        padding: 0 14px;
+        border-radius: 10px;
+        font-size: 14px;
+        cursor: pointer;
+      }
+      .small { padding: 7px 14px; }
+      .toolbar { display: flex; justify-content: flex-end; }
+      #workflow-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+      .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+      .card-head { display: flex; align-items: center; gap: 10px; }
+      .card-head h3 { margin: 0; font-size: 15px; }
+      .tag { font-size: 11px; color: var(--muted); border: 1px solid var(--border); padding: 2px 8px; border-radius: 999px; }
+      .muted { color: var(--muted); font-size: 13px; margin: 8px 0 12px; }
+      .actions { display: flex; gap: 8px; }
+      pre.output {
+        margin: 12px 0 0;
+        padding: 12px;
+        background: #0a0e13;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        font-size: 12px;
+        line-height: 1.5;
+        white-space: pre-wrap;
+        word-break: break-word;
+        max-height: 220px;
+        overflow-y: auto;
+      }
+      .table-wrap { flex: 1; overflow: auto; border: 1px solid var(--border); border-radius: 12px; }
+      table { width: 100%; border-collapse: collapse; font-size: 13px; }
+      th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+      th { color: var(--muted); font-weight: 500; position: sticky; top: 0; background: var(--panel); }
+      td.status.success { color: var(--ok); }
+      td.status.error { color: var(--err); }
+      td.output { color: var(--muted); max-width: 420px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Dexter</h1>
+      <nav>
+        <button data-tab="chat" class="active">Chat</button>
+        <button data-tab="workflows">Workflows</button>
+        <button data-tab="runs">Runs</button>
+      </nav>
+      <span id="health" class="badge">checking...</span>
+    </header>
+
+    <main>
+      <section id="tab-chat">
+        <div id="messages"></div>
+        <form id="chat-form">
+          <input id="chat-input" type="text" placeholder="Ask Dexter anything..." autocomplete="off" />
+          <button type="submit" class="primary">Send</button>
+          <button type="button" id="clear-chat" class="ghost">Clear</button>
+        </form>
+      </section>
+
+      <section id="tab-workflows" hidden>
+        <div class="toolbar">
+          <button type="button" id="reload-workflows" class="ghost small">Reload workflows</button>
+        </div>
+        <div id="workflow-list"></div>
+      </section>
+
+      <section id="tab-runs" hidden>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Workflow</th>
+                <th>Trigger</th>
+                <th>Status</th>
+                <th>Started</th>
+                <th>Output</th>
+              </tr>
+            </thead>
+            <tbody id="runs-body">
+              <tr><td colspan="5" class="muted">Loading...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      const state = { session: 'dashboard' };
+      const $ = (selector) => document.querySelector(selector);
+
+      async function api(url, options) {
+        const response = await fetch(url, options);
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          throw new Error(data.error || `HTTP ${response.status}`);
+        }
+        return data;
+      }
+
+      function el(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined) node.textContent = text;
+        return node;
+      }
+
+      function formatTime(value) {
+        if (!value) return '';
+        const iso = value.includes('T') ? value : `${value.replace(' ', 'T')}Z`;
+        const date = new Date(iso);
+        return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString();
+      }
+
+      function scrollMessages() {
+        const box = $('#messages');
+        box.scrollTop = box.scrollHeight;
+      }
+
+      function addMessage(role, content, createdAt) {
+        const wrap = el('div', `msg ${role}`);
+        const label = role === 'user' ? 'You' : 'Dexter';
+        const time = formatTime(createdAt);
+        wrap.appendChild(el('span', 'meta', time ? `${label} - ${time}` : label));
+        wrap.appendChild(el('span', 'content', content));
+        $('#messages').appendChild(wrap);
+        scrollMessages();
+        return wrap;
+      }
+
+      async function loadHealth() {
+        const badge = $('#health');
+        try {
+          const health = await api('/api/health');
+          badge.textContent = health.ok ? `${health.model} online` : 'Ollama offline';
+          badge.className = `badge ${health.ok ? 'ok' : 'err'}`;
+          badge.title = health.ok ? health.models.join(', ') : health.error || '';
+        } catch (error) {
+          badge.textContent = 'Server offline';
+          badge.className = 'badge err';
+          badge.title = error.message;
+        }
+      }
+
+      async function loadMessages() {
+        const box = $('#messages');
+        box.textContent = '';
+        try {
+          const data = await api(`/api/sessions/${encodeURIComponent(state.session)}/messages`);
+          for (const message of data.messages) {
+            addMessage(message.role, message.content, message.createdAt);
+          }
+        } catch (error) {
+          addMessage('assistant', `Could not load history: ${error.message}`);
+        }
+      }
+
+      async function sendMessage(event) {
+        event.preventDefault();
+        const input = $('#chat-input');
+        const text = input.value.trim();
+        if (!text) return;
+
+        input.value = '';
+        addMessage('user', text);
+        const pending = addMessage('assistant', 'Thinking...');
+        const content = pending.querySelector('.content');
+
+        try {
+          const data = await api('/api/chat', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ session: state.session, message: text }),
+          });
+          content.textContent = data.reply;
+        } catch (error) {
+          content.textContent = `Error: ${error.message}`;
+        }
+        scrollMessages();
+      }
+
+      async function clearChat() {
+        try {
+          await api(`/api/sessions/${encodeURIComponent(state.session)}`, { method: 'DELETE' });
+          $('#messages').textContent = '';
+        } catch (error) {
+          addMessage('assistant', `Could not clear history: ${error.message}`);
+        }
+      }
+
+      function renderWorkflow(workflow) {
+        const card = el('div', 'card');
+        const head = el('div', 'card-head');
+        head.appendChild(el('h3', '', workflow.name));
+        if (workflow.schedule) head.appendChild(el('span', 'tag', workflow.schedule));
+        card.appendChild(head);
+        card.appendChild(el('p', 'muted', workflow.description || 'No description.'));
+
+        const output = el('pre', 'output');
+        output.hidden = true;
+
+        const run = el('button', 'primary small', 'Run');
+        run.type = 'button';
+        run.addEventListener('click', async () => {
+          run.disabled = true;
+          output.hidden = false;
+          output.textContent = 'Running...';
+          try {
+            const data = await api(`/api/workflows/${encodeURIComponent(workflow.name)}/run`, { method: 'POST' });
+            output.textContent = data.output || '(no output)';
+          } catch (error) {
+            output.textContent = `Error: ${error.message}`;
+          } finally {
+            run.disabled = false;
+          }
+        });
+
+        const actions = el('div', 'actions');
+        actions.appendChild(run);
+        card.appendChild(actions);
+        card.appendChild(output);
+        return card;
+      }
+
+      async function loadWorkflows() {
+        const list = $('#workflow-list');
+        list.textContent = 'Loading...';
+        try {
+          const data = await api('/api/workflows');
+          list.textContent = '';
+          if (!data.workflows.length) {
+            list.textContent = 'No workflows yet. Add YAML files to the workflows folder.';
+            return;
+          }
+          for (const workflow of data.workflows) {
+            list.appendChild(renderWorkflow(workflow));
+          }
+        } catch (error) {
+          list.textContent = `Error: ${error.message}`;
+        }
+      }
+
+      async function reloadWorkflows() {
+        try {
+          await api('/api/workflows/reload', { method: 'POST' });
+          await loadWorkflows();
+        } catch (error) {
+          $('#workflow-list').textContent = `Error: ${error.message}`;
+        }
+      }
+
+      async function loadRuns() {
+        const body = $('#runs-body');
+        body.textContent = '';
+        try {
+          const data = await api('/api/runs?limit=50');
+          if (!data.runs.length) {
+            const row = document.createElement('tr');
+            const cell = el('td', 'muted', 'No workflow runs yet.');
+            cell.colSpan = 5;
+            row.appendChild(cell);
+            body.appendChild(row);
+            return;
+          }
+
+          for (const run of data.runs) {
+            const row = document.createElement('tr');
+            row.appendChild(el('td', '', run.workflow));
+            row.appendChild(el('td', '', run.trigger));
+            row.appendChild(el('td', `status ${run.status}`, run.status));
+            row.appendChild(el('td', '', new Date(run.startedAt).toLocaleString()));
+            const output = el('td', 'output', run.output.length > 140 ? `${run.output.slice(0, 140)}...` : run.output);
+            output.title = run.output;
+            row.appendChild(output);
+            body.appendChild(row);
+          }
+        } catch (error) {
+          const row = document.createElement('tr');
+          const cell = el('td', 'muted', `Error: ${error.message}`);
+          cell.colSpan = 5;
+          row.appendChild(cell);
+          body.appendChild(row);
+        }
+      }
+
+      function switchTab(name) {
+        document.querySelectorAll('nav button').forEach((button) => {
+          button.classList.toggle('active', button.dataset.tab === name);
+        });
+        document.querySelectorAll('main > section').forEach((section) => {
+          section.hidden = section.id !== `tab-${name}`;
+        });
+        if (name === 'workflows') loadWorkflows();
+        if (name === 'runs') loadRuns();
+      }
+
+      document.querySelectorAll('nav button').forEach((button) => {
+        button.addEventListener('click', () => switchTab(button.dataset.tab));
+      });
+      $('#chat-form').addEventListener('submit', sendMessage);
+      $('#clear-chat').addEventListener('click', clearChat);
+      $('#reload-workflows').addEventListener('click', reloadWorkflows);
+
+      loadHealth();
+      loadMessages();
+      setInterval(loadHealth, 30000);
+    </script>
+  </body>
+</html>

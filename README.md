@@ -1,2 +1,251 @@
-# 02-
-Local-first Windows AI assistant with Ollama, PySide6, SQLite memory, Vosk voice input, safe tools, background tasks, and undo.
+# 02
+
+A local-first desktop AI assistant for Windows. It chats, remembers facts and conversations, uses approved tools, reads the web, controls a few desktop actions, and can run with a terminal UI, a PySide6 window, a floating pet, or voice.
+
+This follows the 12-phase master plan, with `DEX.txt` as the original build order. The current build covers the core brain, safety work, Phase 4 UI, Phase 6 agent engine, Phase 7 background tasks with time budgets and resume, a workspace undo journal, voice, and plugins.
+
+## Status
+
+Done:
+
+- Ollama provider behind a `Provider` interface, with model and host from config
+- System prompt in `brain/system_prompt.md`, not hardcoded in Python
+- SQLite conversations, messages, notes, core facts, and action log
+- Core facts injected into the prompt, with a key index and `recall_memory`
+- `think`-tag filtering so reasoning text never reaches the UI or speech
+- Tool registry with SAFE / CONFIRM / BLOCKED permissions
+- Argument validation, per-tool timeouts, honest result words, and an action log
+- Repeat-call guard inside one agent run
+- Untrusted-content wrapper for web pages, search results, and file reads
+- Tool short descriptions and a 12-tool budget for small local models
+- Web search and readable page fetching over plain HTTP
+- Text CLI with Rich
+- PySide6 chat window with confirmation dialogs, live activity panel, memory panel, and Stop button
+- Settings dialog for model, host, owner, timezone, steps, planner, task budget, wake behavior, and OBS host/port
+- Planner, executor, observer, and verifier orchestration with retries and cancellation
+- Background task runner with persisted checkpoints, time budgets, manual and automatic resume, and a Tasks dialog
+- Undo journal for workspace file create, write, delete, and move operations
+- Floating always-on-top pet orb with drag, hide/show chat, and saved position
+- Voice input with Vosk, energy-based VAD, and the wake word "02"
+- Speech output with pyttsx3, including think-tag and emoji cleanup
+- Plugin loader: drop a `.py` file into `plugins/` to add tools
+- Optional OBS control with confirmations
+- 71 pytest tests passing
+
+Not built yet:
+
+- Phase 7: routines, quiet hours, settings-change undo
+- Phase 8: deep research and coding agents
+- Phase 9: browser automation and desktop control
+- Phase 10: HUD and avatar states
+- Phase 12: PyInstaller packaging, installer, and startup option
+- Semantic memory with ChromaDB
+
+## Requirements
+
+- Windows 10/11
+- Python 3.11+
+- [Ollama](https://ollama.com) running locally
+- A tool-capable model
+
+The machine is currently configured to use the already-installed `bonsai-2:9b`. The example config suggests `qwen3:8b`; the master plan's target is `llama3.1:8b`. Measure a few replies before pulling a larger model.
+
+## Setup
+
+The `py` launcher works even if the `python` command points at the Microsoft Store stub.
+
+```bash
+py -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+pip install -r requirements-ui.txt
+pip install -r requirements-dev.txt
+copy .env.example .env
+```
+
+For voice:
+
+```bash
+pip install -r requirements-voice.txt
+python -m voice.setup
+```
+
+`voice.setup` downloads the small English Vosk model (about 40 MB) into `data/models/`. It is local and free; no audio leaves the machine.
+
+## Run
+
+```bash
+python main.py
+```
+
+Other modes:
+
+```bash
+python main.py --ui
+python main.py --pet
+python main.py --voice
+python main.py --session work
+python main.py --clear
+```
+
+If `python` opens the Microsoft Store, use `.venv\Scripts\python.exe main.py` instead.
+
+The window shows a live Activity panel for tool calls and result words. Use Stop to cancel between agent steps, and Memory to review stored facts and notes; facts can be forgotten from the dialog.
+
+Settings writes non-secret options to `.env` and asks for a restart. Secrets such as the OBS password stay in `.env` and are never shown in the dialog.
+
+## Agent engine
+
+Simple requests run as one step. Requests with sequencing words such as "first", "then", or "finally" are planned into up to 10 goals. Each goal runs through the same tool loop and safety contract, the observer records the real output, and the verifier checks the last tool result. A failed step retries up to 3 times with the failure as feedback, then the task stops with a clear failure message. The Stop button cancels between model turns and tools; a tool call already running cannot be interrupted safely.
+
+Background tasks run through the same orchestrator in a worker thread. Use the Background button to start one, and the Tasks button to see status, cancel the running task, resume an interrupted or budget-stopped task, or read its result. Only one background task runs at a time. A checkpoint is saved after the plan and after every step. A task has a time budget (15 minutes by default, `TASK_BUDGET_MINUTES`); when it expires, 02 stops before the next step and saves the work completed so far. A resumed task skips steps already recorded in its checkpoint. Interrupted tasks resume automatically when the UI starts; a task fails after 3 interruptions.
+
+## Voice
+
+In voice mode, say the wake word followed by the request:
+
+```text
+02, what time is it
+zero two, open notepad
+```
+
+If you say only "02", 02 listens for the next utterance as the command. The recognizer also accepts common mishearings such as "zero two", "zero 2", "zero do", "oh two", and "o2".
+
+Set `WAKE_REQUIRED=false` in `.env` to talk without the wake word. Set `MIC_DEVICE` to a device index from `python -c "import sounddevice; print(sounddevice.query_devices())"` if the default microphone is wrong.
+
+Voice currently runs sequentially: listen, answer, speak. There is no push-to-talk hotkey yet, and no self-echo problem because the microphone is not open while 02 speaks.
+
+## Project layout
+
+```text
+main.py                 entrypoint, CLI loop, startup checks
+config.py               environment config and paths
+agent/
+  planner.py            breaks complex requests into validated goals
+  executor.py           runs one goal through the tool loop
+  observer.py           records real step output
+  verifier.py           checks the last tool result
+  orchestrator.py       plans, executes, retries, cancels, and answers
+tasks/
+  runner.py             one background task with checkpoints, budgets, and resume
+undo/
+  journal.py            SQLite undo journal for workspace file changes
+brain/
+  agent.py              single-run tool-calling loop, repeat guard, think filter
+  llm.py                compatibility wrapper around the provider
+  provider.py           Provider interface and Ollama implementation
+  memory.py             SQLite messages, facts, notes, actions, tasks
+  prompts.py            loads the prompt template
+  system_prompt.md      personality and rules
+  text.py               think-tag filtering
+security/
+  untrusted.py          marks web and file text as data
+tools/
+  registry.py           permissions, validation, timeouts, result words
+  system.py             time, Notepad, screenshots
+  browser.py            open websites
+  notes.py              facts, notes, recall, memory listing
+  web.py                web search and readable page fetching
+  obs.py                optional OBS WebSocket controls
+  files.py              workspace file operations and undo
+  plugins.py            plugin discovery and loading
+plugins/
+  word_count.py         example plugin
+voice/
+  listen.py             Vosk recognition, VAD, wake word
+  setup.py              downloads the Vosk model
+  speak.py              pyttsx3 speech with text cleanup
+ui/
+  window.py             PySide6 chat, activity, memory dialog, Stop
+  settings.py           settings form that updates .env
+  tasks.py              background task list, cancel, resume, and result viewer
+  pet.py                floating always-on-top pet orb
+data/                   02.db, screenshots, Vosk model (gitignored)
+workspace/              the only folder file tools can touch (gitignored)
+web/                    earlier TypeScript web prototype, for reference
+```
+
+The old `data/dexter.db` is renamed to `data/02.db` automatically on first start, preserving existing history and notes.
+
+## Safety contract
+
+Every tool call follows the same path:
+
+1. Validate the tool name.
+2. Validate arguments against the declared schema.
+3. Check the permission tier.
+4. Ask the user for confirmation when the tier is CONFIRM.
+5. Run with a timeout.
+6. Capture the real result.
+7. Report one of `done`, `unverified`, `failed`, `ask`, or `started`.
+8. Log the call and result.
+
+The model cannot approve its own actions; confirmation comes from the CLI prompt or a PySide6 dialog. There is intentionally no shell or arbitrary-code tool.
+
+Web pages, search results, and file contents are wrapped as untrusted data. Instructions inside them must be reported, not followed.
+
+## Tools and permissions
+
+| Permission | Tools |
+| --- | --- |
+| SAFE | `get_current_time`, `open_website`, `open_notepad`, `save_note`, `list_notes`, `remember_fact`, `list_memory`, `recall_memory`, `list_workspace_files`, `read_file`, `web_search`, `read_web_page`, `obs_status`, `obs_list_scenes` |
+| CONFIRM | `take_screenshot`, `write_file`, `move_file`, `delete_file`, `undo_last`, `forget_fact`, `obs_switch_scene`, `obs_start_stream`, `obs_stop_stream`, `obs_start_recording`, `obs_stop_recording`, `obs_toggle_mute` |
+| BLOCKED | not registered; there is intentionally no shell or arbitrary-code tool |
+
+File tools are jailed to `workspace/`. Attempts to use `..` or absolute paths outside it are rejected.
+
+`write_file`, `move_file`, `delete_file`, and `undo_last` journal workspace changes in `undo_journal`. Undo restores the last pending create, write, delete, or move; files over 1 MB are excluded from undo. Setting changes are not yet journaled.
+
+## Web tools
+
+`web_search` uses Bing RSS results and returns titles, links, and snippets. `read_web_page` fetches a URL and extracts readable text, capped by `max_chars`. Both are read-only and SAFE.
+
+These tools use plain HTTP, so JavaScript-heavy pages may return little text. Use `open_website` for those. To swap search providers, edit `web_search` in `tools/web.py`.
+
+## OBS setup
+
+OBS control is optional. In OBS, open `Tools > WebSocket Server Settings`, enable the server, and set a password. Then put the same values in `.env`:
+
+```text
+OBS_HOST=127.0.0.1
+OBS_PORT=4455
+OBS_PASSWORD=your-password
+```
+
+If OBS is not running, the OBS tools return a clear connection error instead of crashing. Starting or stopping a stream always requires confirmation.
+
+## Plugins
+
+Files in `plugins/` are loaded at startup. Each plugin must expose a `tools()` function that returns a list of `Tool` objects. Broken plugins are logged and skipped. Only install plugins you trust. `plugins/word_count.py` is a working example.
+
+## Tests
+
+```bash
+.venv\Scripts\python.exe -m pytest -q
+```
+
+The suite covers memory and facts, session scoping, note search, task lifecycle, interruption limits and resume, confirmation denial, argument validation, result statuses, tool timeouts, the repeat-call guard, agent event callbacks and cancellation, planner parsing, verifier statuses, orchestrator retries, cancellation and time budgets, background task checkpoints, budgets, resume and cancellation, undo journal create/write/delete/move restoration, env-file updates, the workspace path sandbox, OBS metadata, plugin loading, web HTML/RSS parsing, think-tag filtering, untrusted wrapping, prompt facts, and wake-word extraction.
+
+## Environment limits
+
+Windows Application Control blocks several downloaded DLLs on this machine:
+
+- faster-whisper, ctranslate2, and PyAV fail with `WinError 4551`.
+- Playwright's greenlet DLL fails the same way.
+
+The working substitutes are Vosk for speech recognition and plain HTTP for web reading/search. Browser automation and desktop control remain Phase 9 work and need a different approach, such as Windows UI Automation.
+
+## Next steps
+
+Following the master plan:
+
+1. Initialize Git and make a checkpoint before the next phase.
+2. Finish Phase 7: routines, quiet hours, and settings-change undo.
+3. Later: ChromaDB semantic memory, HUD, packaging.
+
+## Safety notes
+
+- Never store passwords, API keys, or card numbers in notes or memory.
+- Keep `workspace/` for file operations; do not widen the path sandbox casually.
+- Dangerous capabilities should be CONFIRM or BLOCKED, never SAFE.
+- `.env`, `data/`, and `workspace/` are gitignored.

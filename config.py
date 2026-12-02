@@ -1,0 +1,100 @@
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+ROOT = Path(__file__).resolve().parent
+ENV_PATH = ROOT / ".env"
+load_dotenv(ENV_PATH)
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_optional_int(name: str) -> int | None:
+    value = os.getenv(name)
+    if not value:
+        return None
+    return int(value)
+
+
+def _env_path(name: str, default: Path) -> Path:
+    raw = os.getenv(name)
+    path = Path(raw) if raw else default
+    if not path.is_absolute():
+        path = ROOT / path
+    return path
+
+
+def update_env_file(path: Path, updates: dict[str, str]) -> None:
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    pending = dict(updates)
+    result: list[str] = []
+
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            result.append(line)
+            continue
+
+        key = stripped.split("=", 1)[0].strip()
+        if key in pending:
+            result.append(f"{key}={pending.pop(key)}")
+        else:
+            result.append(line)
+
+    for key, value in pending.items():
+        result.append(f"{key}={value}")
+
+    path.write_text("\n".join(result) + "\n", encoding="utf-8")
+
+
+@dataclass(frozen=True)
+class Settings:
+    assistant_name: str = os.getenv("ASSISTANT_NAME", "02")
+    model: str = os.getenv("OLLAMA_MODEL", "qwen3:8b")
+    ollama_host: str = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+    owner_name: str = os.getenv("OWNER_NAME", "Lord Aizen")
+    timezone: str = os.getenv("TIMEZONE", "Asia/Kolkata")
+    data_dir: Path = _env_path("DATA_DIR", ROOT / "data")
+    workspace_dir: Path = _env_path("WORKSPACE_DIR", ROOT / "workspace")
+    plugins_dir: Path = _env_path("PLUGINS_DIR", ROOT / "plugins")
+    max_steps: int = int(os.getenv("MAX_STEPS", "8"))
+    planner_enabled: bool = _env_bool("PLANNER_ENABLED", True)
+    max_plan_steps: int = int(os.getenv("MAX_PLAN_STEPS", "10"))
+    max_step_attempts: int = int(os.getenv("MAX_STEP_ATTEMPTS", "3"))
+    task_budget_minutes: int = int(os.getenv("TASK_BUDGET_MINUTES", "15"))
+    wake_word: str = os.getenv("WAKE_WORD", "02")
+    wake_required: bool = _env_bool("WAKE_REQUIRED", True)
+    vosk_model_dir: Path = _env_path(
+        "VOSK_MODEL_DIR",
+        ROOT / "data" / "models" / "vosk-model-small-en-us-0.15",
+    )
+    mic_device: int | None = _env_optional_int("MIC_DEVICE")
+    obs_host: str = os.getenv("OBS_HOST", "127.0.0.1")
+    obs_port: int = int(os.getenv("OBS_PORT", "4455"))
+    obs_password: str = os.getenv("OBS_PASSWORD", "")
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "02.db"
+
+    @property
+    def screenshot_dir(self) -> Path:
+        return self.data_dir / "screenshots"
+
+
+settings = Settings()
+settings.data_dir.mkdir(parents=True, exist_ok=True)
+settings.workspace_dir.mkdir(parents=True, exist_ok=True)
+settings.plugins_dir.mkdir(parents=True, exist_ok=True)
+settings.screenshot_dir.mkdir(parents=True, exist_ok=True)
+
+legacy_db = settings.data_dir / "dexter.db"
+if legacy_db.exists() and not settings.db_path.exists():
+    legacy_db.replace(settings.db_path)

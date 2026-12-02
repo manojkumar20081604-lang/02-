@@ -1,0 +1,366 @@
+import json
+import sqlite3
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@dataclass
+class Memory:
+    db_path: Path
+
+    def _connect(self) -> sqlite3.Connection:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(self.db_path)
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    @contextmanager
+    def _open(self) -> Iterator[sqlite3.Connection]:
+        connection = self._connect()
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
+
+    def init(self) -> None:
+        with self._open() as connection:
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session, id);
+
+                CREATE TABLE IF NOT EXISTS notes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    content TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS conversations (
+                    name TEXT PRIMARY KEY,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS user_memory (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_user_memory_updated ON user_memory(updated_at);
+
+                CREATE TABLE IF NOT EXISTS actions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session TEXT NOT NULL,
+                    tool TEXT NOT NULL,
+                    arguments TEXT NOT NULL,
+                    result TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_actions_session ON actions(session, id);
+
+                CREATE TABLE IF NOT EXISTS tasks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    checkpoint TEXT,
+                    interruptions INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS errors (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+            task_columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(tasks)").fetchall()
+            }
+            if "interruptions" not in task_columns:
+                connection.execute(
+                    "ALTER TABLE tasks ADD COLUMN interruptions INTEGER NOT NULL DEFAULT 0"
+                )
+
+    def add_message(self, session: str, role: str, content: str) -> None:
+        with self._open() as connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO conversations (name, created_at) VALUES (?, ?)",
+                (session, _now()),
+            )
+            connection.execute(
+                "INSERT INTO messages (session, role, content, created_at) VALUES (?, ?, ?, ?)",
+                (session, role, content, _now()),
+            )
+
+    def get_history(self, session: str, limit: int = 24) -> list[dict[str, str]]:
+        with self._open() as connection:
+            rows = connection.execute(
+                "SELECT role, content FROM messages WHERE session = ? ORDER BY id DESC LIMIT ?",
+                (session, limit),
+            ).fetchall()
+        return [{"role": row["role"], "content": row["content"]} for row in reversed(rows)]
+
+    def clear_session(self, session: str) -> None:
+        with self._open() as connection:
+            connection.execute("DELETE FROM messages WHERE session = ?", (session,))
+
+    def save_note(self, content: str) -> int:
+        with self._open() as connection:
+            cursor = connection.execute(
+                "INSERT INTO notes (content, created_at) VALUES (?, ?)",
+                (content, _now()),
+            )
+            return int(cursor.lastrowid)
+
+    def list_notes(self, limit: int = 10) -> list[dict[str, str]]:
+        with self._open() as connection:
+            rows = connection.execute(
+                "SELECT id, content, created_at FROM notes ORDER BY id DESC LIMIT ?",
+                (max(1, min(limit, 50)),),
+            ).fetchall()
+        return [
+            {"id": str(row["id"]), "content": row["content"], "created_at": row["created_at"]}
+            for row in rows
+        ]
+
+    def search_notes(self, query: str, limit: int = 10) -> list[dict[str, str]]:
+        query = query.strip()
+        if not query:
+            return []
+        with self._open() as connection:
+            rows = connection.execute(
+                "SELECT id, content, created_at FROM notes WHERE content LIKE ? ORDER BY id DESC LIMIT ?",
+                (f"%{query}%", max(1, min(limit, 50))),
+            ).fetchall()
+        return [
+            {"id": str(row["id"]), "content": row["content"], "created_at": row["created_at"]}
+            for row in rows
+        ]
+
+    def search_messages(self, query: str, limit: int = 10) -> list[dict[str, str]]:
+        query = query.strip()
+        if not query:
+            return []
+        with self._open() as connection:
+            rows = connection.execute(
+                """
+                SELECT session, role, content, created_at
+                FROM messages
+                WHERE content LIKE ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (f"%{query}%", max(1, min(limit, 50))),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def remember_fact(self, key: str, value: str) -> str:
+        cleaned_key = key.strip().lower().replace(" ", "_")
+        cleaned_value = value.strip()
+        if not cleaned_key:
+            raise ValueError("key cannot be empty")
+        if not cleaned_value:
+            raise ValueError("value cannot be empty")
+
+        now = _now()
+        with self._open() as connection:
+            connection.execute(
+                """
+                INSERT INTO user_memory (key, value, created_at, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at = excluded.updated_at
+                """,
+                (cleaned_key, cleaned_value, now, now),
+            )
+        return cleaned_key
+
+    def forget_fact(self, key: str) -> bool:
+        cleaned_key = key.strip().lower().replace(" ", "_")
+        if not cleaned_key:
+            return False
+        with self._open() as connection:
+            cursor = connection.execute(
+                "DELETE FROM user_memory WHERE key = ?", (cleaned_key,)
+            )
+            return cursor.rowcount > 0
+
+    def list_facts(self, limit: int = 50) -> list[dict[str, str]]:
+        with self._open() as connection:
+            rows = connection.execute(
+                """
+                SELECT key, value, created_at, updated_at
+                FROM user_memory
+                ORDER BY updated_at DESC, rowid DESC
+                LIMIT ?
+                """,
+                (max(1, min(limit, 200)),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def search_facts(self, query: str, limit: int = 10) -> list[dict[str, str]]:
+        cleaned = query.strip()
+        if not cleaned:
+            return []
+        pattern = f"%{cleaned}%"
+        with self._open() as connection:
+            rows = connection.execute(
+                """
+                SELECT key, value, created_at, updated_at
+                FROM user_memory
+                WHERE key LIKE ? OR value LIKE ?
+                ORDER BY updated_at DESC
+                LIMIT ?
+                """,
+                (pattern, pattern, max(1, min(limit, 50))),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def core_facts_text(self, limit: int = 10, max_chars: int = 1200) -> str:
+        lines: list[str] = []
+        used = 0
+        for fact in self.list_facts(limit):
+            line = f"- {fact['key']}: {fact['value']}"
+            if used + len(line) > max_chars:
+                break
+            lines.append(line)
+            used += len(line)
+        return "\n".join(lines)
+
+    def memory_index_text(self, core_limit: int = 10, limit: int = 50) -> str:
+        keys = [fact["key"] for fact in self.list_facts(limit)[core_limit:]]
+        return ", ".join(keys)
+
+    def conversations(self, limit: int = 20) -> list[dict[str, str]]:
+        with self._open() as connection:
+            rows = connection.execute(
+                "SELECT name, created_at FROM conversations ORDER BY created_at DESC LIMIT ?",
+                (max(1, min(limit, 100)),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def log_action(
+        self,
+        session: str,
+        tool: str,
+        arguments: dict,
+        result: str,
+        status: str,
+    ) -> None:
+        with self._open() as connection:
+            connection.execute(
+                "INSERT INTO actions (session, tool, arguments, result, status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    session,
+                    tool,
+                    json.dumps(arguments, ensure_ascii=False, default=str),
+                    result[:8000],
+                    status,
+                    _now(),
+                ),
+            )
+
+    def recent_actions(self, limit: int = 20) -> list[dict[str, str]]:
+        with self._open() as connection:
+            rows = connection.execute(
+                "SELECT session, tool, arguments, result, status, created_at FROM actions ORDER BY id DESC LIMIT ?",
+                (max(1, min(limit, 100)),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def create_task(
+        self,
+        name: str,
+        status: str = "running",
+        checkpoint: str = "{}",
+    ) -> int:
+        now = _now()
+        with self._open() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO tasks (name, status, checkpoint, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (name[:200], status, checkpoint, now, now),
+            )
+            return int(cursor.lastrowid)
+
+    def update_task(
+        self,
+        task_id: int,
+        status: str | None = None,
+        checkpoint: str | None = None,
+    ) -> None:
+        with self._open() as connection:
+            connection.execute(
+                """
+                UPDATE tasks
+                SET status = COALESCE(?, status),
+                    checkpoint = COALESCE(?, checkpoint),
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (status, checkpoint, _now(), task_id),
+            )
+
+    def get_task(self, task_id: int) -> dict[str, str] | None:
+        with self._open() as connection:
+            row = connection.execute(
+                """
+                SELECT id, name, status, checkpoint, interruptions, created_at, updated_at
+                FROM tasks WHERE id = ?
+                """,
+                (task_id,),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_tasks(self, limit: int = 20) -> list[dict[str, str]]:
+        with self._open() as connection:
+            rows = connection.execute(
+                """
+                SELECT id, name, status, checkpoint, interruptions, created_at, updated_at
+                FROM tasks
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (max(1, min(limit, 100)),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def mark_interrupted_tasks(self) -> int:
+        with self._open() as connection:
+            rows = connection.execute(
+                "SELECT id, interruptions FROM tasks WHERE status = 'running'"
+            ).fetchall()
+            for row in rows:
+                count = int(row["interruptions"]) + 1
+                status = "failed" if count >= 3 else "interrupted"
+                connection.execute(
+                    """
+                    UPDATE tasks
+                    SET status = ?, interruptions = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (status, count, _now(), row["id"]),
+                )
+            return len(rows)
