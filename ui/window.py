@@ -160,7 +160,44 @@ class MemoryDialog(QDialog):
             self.refresh()
 
 
+class VoiceWorker(QThread):
+    heard = Signal(str)
+    failed = Signal(str)
+
+    def run(self) -> None:
+        try:
+            from voice.listen import (
+                _record_utterance,
+                _transcribe,
+                extract_command,
+            )
+
+            audio = _record_utterance(wait_timeout=8)
+            if len(audio) == 0:
+                self.failed.emit("No speech was heard.")
+                return
+            transcript = _transcribe(audio)
+            if not transcript:
+                self.failed.emit("Speech was not recognized.")
+                return
+            if settings.wake_required:
+                command = extract_command(transcript)
+                if command is None:
+                    self.failed.emit("Wake word was not heard.")
+                    return
+                if not command:
+                    self.failed.emit("Wake word heard; say the command.")
+                    return
+                transcript = command
+            self.heard.emit(transcript)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
 class ChatWindow(QWidget):
+    transcript_event = Signal(str, str)
+    assistant_state = Signal(str)
+
     def __init__(
         self, agent, session: str = "ui", auto_resume: bool = False
     ) -> None:
@@ -169,6 +206,10 @@ class ChatWindow(QWidget):
         self.session = session
         self.auto_resume = auto_resume
         self.worker: AgentWorker | None = None
+        self.voice_worker: VoiceWorker | None = None
+        self.hud = None
+        self._state = "idle"
+        self.setAccessibleName(f"{settings.assistant_name} chat")
 
         self.bridge = ConfirmationBridge()
         self.bridge.requested.connect(self.ask_permission)
@@ -216,6 +257,11 @@ class ChatWindow(QWidget):
         self.stop_button = QPushButton("Stop")
         self.stop_button.setEnabled(False)
         self.stop_button.clicked.connect(self.stop)
+        self.listen_button = QPushButton("Listen")
+        self.listen_button.setToolTip("Listen for one spoken request")
+        self.listen_button.clicked.connect(self.start_listening)
+        self.clipboard_button = QPushButton("Clipboard")
+        self.clipboard_button.clicked.connect(self.open_clipboard)
         self.memory_button = QPushButton("Memory")
         self.memory_button.clicked.connect(self.open_memory)
         self.settings_button = QPushButton("Settings")
@@ -224,6 +270,8 @@ class ChatWindow(QWidget):
         row.addWidget(self.send_button)
         row.addWidget(self.background_button)
         row.addWidget(self.stop_button)
+        row.addWidget(self.listen_button)
+        row.addWidget(self.clipboard_button)
         row.addWidget(self.memory_button)
         row.addWidget(self.settings_button)
         left.addLayout(row)
@@ -248,6 +296,9 @@ class ChatWindow(QWidget):
         status_row = QHBoxLayout()
         status_row.addWidget(self.status)
         status_row.addStretch(1)
+        self.hud_button = QPushButton("Command center")
+        self.hud_button.clicked.connect(self.open_hud)
+        status_row.addWidget(self.hud_button)
         self.tasks_button = QPushButton("Tasks")
         self.tasks_button.clicked.connect(self.open_tasks)
         status_row.addWidget(self.tasks_button)
@@ -273,8 +324,15 @@ class ChatWindow(QWidget):
     def append(self, label: str, text: str) -> None:
         safe = html.escape(text).replace("\n", "<br>")
         self.chat.append(f"<b>{html.escape(label)}</b><br>{safe}<br>")
+        self.transcript_event.emit(label, text)
         scrollbar = self.chat.verticalScrollBar()
         scrollbar.setValue(scrollbar.maximum())
+
+    def set_assistant_state(self, state: str) -> None:
+        if state not in {"idle", "listening", "thinking", "speaking"}:
+            state = "idle"
+        self._state = state
+        self.assistant_state.emit(state)
 
     def append_activity(self, text: str, color: str = "#9aa7b8") -> None:
         safe = html.escape(text).replace("\n", "<br>")
@@ -511,6 +569,47 @@ class ChatWindow(QWidget):
     def open_routines(self) -> None:
         RoutinesDialog(self.agent.memory, self).exec()
 
+    def open_hud(self) -> None:
+        if self.hud is None:
+            from ui.hud import HudWindow
+
+            self.hud = HudWindow(self)
+        self.hud.set_state(self._state)
+        self.hud.show()
+        self.hud.raise_()
+        self.hud.activateWindow()
+
+    def toggle_hud(self) -> None:
+        if self.hud is None:
+            self.open_hud()
+            return
+        self.hud.toggle()
+
+    def open_clipboard(self) -> None:
+        from ui.clipboard import ClipboardDialog
+
+        dialog = ClipboardDialog(self)
+        dialog.requested.connect(self.submit_text)
+        dialog.exec()
+
+    def submit_text(self, text: str) -> None:
+        if self.worker is not None:
+            self.input.setText(text)
+            return
+        self.input.setText(text)
+        self.send()
+
+    def show_chat(self) -> None:
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def toggle_visibility(self) -> None:
+        if self.isVisible():
+            self.hide()
+        else:
+            self.show_chat()
+
     def _resume_next_interrupted(self) -> None:
         if not self.auto_resume:
             return
@@ -538,6 +637,7 @@ class ChatWindow(QWidget):
         self.send_button.setEnabled(False)
         self.stop_button.setEnabled(True)
         self.status.setText("Thinking...")
+        self.set_assistant_state("thinking")
 
         self.worker = AgentWorker(self.agent, text, self.session, self.events)
         self.worker.reply_ready.connect(self.on_reply)
@@ -552,6 +652,47 @@ class ChatWindow(QWidget):
         self.stop_button.setEnabled(False)
         self.status.setText("Stopping...")
 
+    def start_listening(self) -> None:
+        if self.voice_worker is not None or self.worker is not None:
+            return
+        if not settings.vosk_model_dir.is_dir():
+            QMessageBox.information(
+                self,
+                "Voice input",
+                "The voice model is missing. Run: "
+                ".venv\\Scripts\\python.exe -m voice.setup",
+            )
+            return
+        self.set_assistant_state("listening")
+        self.status.setText("Listening...")
+        self.listen_button.setEnabled(False)
+        self.send_button.setEnabled(False)
+        self.voice_worker = VoiceWorker(self)
+        self.voice_worker.heard.connect(self.on_voice_heard)
+        self.voice_worker.failed.connect(self.on_voice_failed)
+        self.voice_worker.finished.connect(self.on_voice_done)
+        self.voice_worker.start()
+
+    def on_voice_heard(self, text: str) -> None:
+        self.append_activity(
+            f"[{time.strftime('%H:%M:%S')}] voice: {text}", "#6fcf97"
+        )
+        self.submit_text(text)
+
+    def on_voice_failed(self, text: str) -> None:
+        self.status.setText("Ready")
+        self.append_activity(
+            f"[{time.strftime('%H:%M:%S')}] voice: {text}", "#f2c94c"
+        )
+
+    def on_voice_done(self) -> None:
+        self.voice_worker = None
+        self.listen_button.setEnabled(True)
+        self.send_button.setEnabled(self.worker is None)
+        if self._state == "listening":
+            self.set_assistant_state("idle")
+            self.status.setText("Ready")
+
     def open_memory(self) -> None:
         MemoryDialog(self.agent.memory, self).exec()
 
@@ -561,17 +702,31 @@ class ChatWindow(QWidget):
     def on_reply(self, text: str) -> None:
         self.append(settings.assistant_name, text)
         self.status.setText("Ready")
+        self.set_assistant_state("speaking")
+        QTimer.singleShot(1500, self._finish_speaking)
+
+    def _finish_speaking(self) -> None:
+        if self._state == "speaking":
+            self.set_assistant_state("idle")
 
     def on_error(self, text: str) -> None:
         self.append(f"{settings.assistant_name} (error)", text)
         self.status.setText("Error")
+        self.set_assistant_state("idle")
 
     def on_done(self) -> None:
         self.worker = None
         self.send_button.setEnabled(True)
         self.stop_button.setEnabled(False)
+        if self._state == "thinking":
+            self.set_assistant_state("idle")
 
     def closeEvent(self, event) -> None:
+        if self.voice_worker is not None:
+            self.status.setText("Waiting for voice input to stop...")
+            if not self.voice_worker.wait(1000):
+                event.ignore()
+                return
         if self.worker is not None:
             self.worker.stop()
             if not self.worker.wait(2000):
@@ -581,22 +736,50 @@ class ChatWindow(QWidget):
         super().closeEvent(event)
 
 
-def run_ui(agent, pet: bool = False) -> int:
+def run_ui(agent, pet: bool = False, hud: bool = False) -> int:
     app = QApplication.instance() or QApplication([])
     window = ChatWindow(agent, auto_resume=True)
     window.routines.start()
     app.aboutToQuit.connect(window.routines.stop)
+    app.assistant_chat = window
 
+    pet_window = None
     if pet:
         from ui.pet import PetWindow
 
-        app.setQuitOnLastWindowClosed(False)
         pet_window = PetWindow(window)
         app.assistant_pet = pet_window
-        app.assistant_chat = window
+        window.assistant_state.connect(pet_window.set_state)
+        pet_window.set_state(window._state)
         pet_window.show()
     else:
         window.show()
+
+    if hud:
+        window.open_hud()
+
+    from PySide6.QtWidgets import QSystemTrayIcon
+
+    from ui.tray import AssistantTray
+
+    if QSystemTrayIcon.isSystemTrayAvailable():
+        tray = AssistantTray(window, pet_window, window.hud)
+        tray.show()
+        app.assistant_tray = tray
+        app.setQuitOnLastWindowClosed(False)
+        app.aboutToQuit.connect(tray.hide)
+    else:
+        app.setQuitOnLastWindowClosed(not pet)
+
+    try:
+        from ui.win_hotkey import GlobalHotkey
+
+        hotkey = GlobalHotkey(settings.hud_hotkey, window)
+        hotkey.activated.connect(window.toggle_visibility)
+        app.assistant_hotkey = hotkey
+        app.aboutToQuit.connect(hotkey.close)
+    except Exception as exc:
+        window.status.setText(f"Hotkey unavailable: {exc}")
 
     QTimer.singleShot(500, window._resume_next_interrupted)
     return app.exec()

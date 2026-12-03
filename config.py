@@ -40,6 +40,18 @@ def _env_list(name: str) -> tuple[str, ...]:
     )
 
 
+def valid_hex_color(value: str) -> bool:
+    cleaned = value.strip()
+    if len(cleaned) not in {4, 7} or not cleaned.startswith("#"):
+        return False
+    return all(char in "0123456789abcdefABCDEF" for char in cleaned[1:])
+
+
+def _env_color(name: str, default: str) -> str:
+    raw = os.getenv(name, default).strip()
+    return raw if valid_hex_color(raw) else default
+
+
 def update_env_file(path: Path, updates: dict[str, str]) -> None:
     lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
     pending = dict(updates)
@@ -79,6 +91,9 @@ class Settings:
     browser_allowed_sites: tuple[str, ...] = _env_list("BROWSER_ALLOWED_SITES")
     browser_headless: bool = _env_bool("BROWSER_HEADLESS", True)
     browser_path: str = os.getenv("BROWSER_PATH", "").strip()
+    theme_color: str = _env_color("THEME_COLOR", "#4da3ff")
+    reduce_motion: bool = _env_bool("REDUCE_MOTION", False)
+    hud_hotkey: str = os.getenv("HUD_HOTKEY", "Ctrl+Alt+H").strip() or "Ctrl+Alt+H"
     max_steps: int = int(os.getenv("MAX_STEPS", "8"))
     planner_enabled: bool = _env_bool("PLANNER_ENABLED", True)
     max_plan_steps: int = int(os.getenv("MAX_PLAN_STEPS", "10"))

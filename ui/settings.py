@@ -11,8 +11,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from config import ENV_PATH, settings, update_env_file
+from config import ENV_PATH, settings, update_env_file, valid_hex_color
 from routines.quiet_hours import parse_hhmm
+from ui.hotkey import parse_hotkey
 from undo.journal import UndoJournal
 
 
@@ -27,7 +28,7 @@ class SettingsDialog(QDialog):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle(f"{settings.assistant_name} settings")
-        self.resize(620, 640)
+        self.resize(620, 720)
 
         layout = QVBoxLayout(self)
         form = QFormLayout()
@@ -87,6 +88,13 @@ class SettingsDialog(QDialog):
         form.addRow("Browser mode", self.browser_headless)
         self.browser_path = QLineEdit(settings.browser_path)
         form.addRow("Browser path (optional)", self.browser_path)
+        self.theme_color = QLineEdit(settings.theme_color)
+        form.addRow("Accent color (hex)", self.theme_color)
+        self.reduce_motion = QCheckBox("Reduce motion")
+        self.reduce_motion.setChecked(settings.reduce_motion)
+        form.addRow("Accessibility", self.reduce_motion)
+        self.hud_hotkey = QLineEdit(settings.hud_hotkey)
+        form.addRow("Show/hide hotkey", self.hud_hotkey)
 
         form.addRow("Data folder", _path_label(str(settings.data_dir)))
         form.addRow("Workspace folder", _path_label(str(settings.workspace_dir)))
@@ -122,6 +130,8 @@ class SettingsDialog(QDialog):
         quiet_end = self.quiet_hours_end.text().strip()
         browser_allowed_sites = self.browser_allowed_sites.text().strip()
         browser_path = self.browser_path.text().strip()
+        theme_color = self.theme_color.text().strip()
+        hud_hotkey = self.hud_hotkey.text().strip()
 
         if not all((model, host, owner, timezone, wake_word, obs_host)):
             QMessageBox.warning(
@@ -129,6 +139,18 @@ class SettingsDialog(QDialog):
                 "Settings",
                 "Model, host, owner, timezone, wake word, and OBS host cannot be empty.",
             )
+            return
+        if not valid_hex_color(theme_color):
+            QMessageBox.warning(
+                self,
+                "Settings",
+                "Accent color must be a hex value such as #4da3ff.",
+            )
+            return
+        try:
+            parse_hotkey(hud_hotkey)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Settings", f"Hotkey: {exc}")
             return
         try:
             parse_hhmm(quiet_start)
@@ -168,6 +190,11 @@ class SettingsDialog(QDialog):
                     "true" if self.browser_headless.isChecked() else "false"
                 ),
                 "BROWSER_PATH": browser_path,
+                "THEME_COLOR": theme_color,
+                "REDUCE_MOTION": (
+                    "true" if self.reduce_motion.isChecked() else "false"
+                ),
+                "HUD_HOTKEY": hud_hotkey,
             },
         )
         after = ENV_PATH.read_bytes()

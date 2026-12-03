@@ -26,7 +26,7 @@ from browser.service import BrowserService
 from coding.agent import CodingService
 from coding.repo import GitRepo, resolve_relative
 from coding.tools import coding_tools
-from config import update_env_file
+from config import update_env_file, valid_hex_color
 from research.agent import ResearchAgent, ResearchObserver
 from research.models import Finding
 from research.store import PageStore
@@ -65,6 +65,9 @@ from tools.web import (
     web_search,
     web_tools,
 )
+from ui.hotkey import parse_hotkey
+from ui.metrics import parse_gpu_line
+from ui.text_actions import clipboard_prompt
 from undo.journal import UndoJournal
 
 
@@ -2325,6 +2328,36 @@ class BrowserServiceTests(unittest.TestCase):
         self.assertEqual(service.controller.filled[0]["value"], "person@example.com")
 
 
+class PhaseTenTests(unittest.TestCase):
+    def test_theme_color_validation(self):
+        self.assertTrue(valid_hex_color("#4da3ff"))
+        self.assertTrue(valid_hex_color("#abc"))
+        self.assertFalse(valid_hex_color("blue"))
+        self.assertFalse(valid_hex_color("#zzzzzz"))
+
+    def test_gpu_metrics_parser(self):
+        gpu = parse_gpu_line("NVIDIA RTX 5050, 17, 512, 8151")
+        self.assertIsNotNone(gpu)
+        self.assertEqual(gpu.name, "NVIDIA RTX 5050")
+        self.assertEqual(gpu.utilization, 17)
+        self.assertEqual(gpu.memory_total_mb, 8151)
+        self.assertIsNone(parse_gpu_line("not a gpu"))
+
+    def test_hotkey_parser(self):
+        hotkey = parse_hotkey("Ctrl+Alt+H")
+        self.assertEqual(hotkey.modifiers, 3)
+        self.assertEqual(hotkey.virtual_key, 0x48)
+        with self.assertRaises(ValueError):
+            parse_hotkey("H")
+        with self.assertRaises(ValueError):
+            parse_hotkey("Ctrl+Nope")
+
+    def test_clipboard_prompt(self):
+        prompt = clipboard_prompt("Summarise", " hello world ")
+        self.assertIn("hello world", prompt)
+        self.assertIn("bullet points", prompt)
+        with self.assertRaises(ValueError):
+            clipboard_prompt("Summarise", " ")
 
 
 if __name__ == "__main__":

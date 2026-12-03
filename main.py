@@ -159,6 +159,7 @@ def main() -> None:
     parser.add_argument("--voice", action="store_true", help="enable microphone and speech")
     parser.add_argument("--ui", action="store_true", help="launch the desktop window")
     parser.add_argument("--pet", action="store_true", help="launch the floating desktop pet")
+    parser.add_argument("--hud", action="store_true", help="show the command center HUD")
     parser.add_argument("--clear", action="store_true", help="clear session history first")
     args = parser.parse_args()
 
@@ -183,14 +184,14 @@ def main() -> None:
     if args.clear:
         memory.clear_session(args.session)
 
-    if args.ui or args.pet:
+    if args.ui or args.pet or args.hud:
         try:
             from ui.window import run_ui
         except ImportError as exc:
             console.print(f"[red]UI unavailable:[/red] {exc}")
             console.print("Install it with: pip install PySide6")
             sys.exit(1)
-        run_ui(agent, pet=args.pet)
+        run_ui(agent, pet=args.pet, hud=args.hud)
     else:
         run_cli(agent, args.session, args.voice)
 

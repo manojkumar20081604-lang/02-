@@ -1,8 +1,8 @@
 # 02
 
-A local-first desktop AI assistant for Windows. It chats, remembers facts and conversations, uses approved tools, reads the web, controls a few desktop actions, and can run with a terminal UI, a PySide6 window, a floating pet, or voice.
+A local-first desktop AI assistant for Windows. It chats, remembers facts and conversations, uses approved tools, reads the web, controls a few desktop actions, and can run with a terminal UI, a PySide6 chat window, a floating avatar, a command-center HUD, or voice.
 
-This follows the 12-phase master plan, with `DEX.txt` as the original build order. The current build covers the core brain, safety work, Phase 4 UI, Phase 6 agent engine, Phase 7 background tasks with time budgets, resume, natural-language controls, routines, quiet hours, and model-unavailable pause/retry, Phase 8 research and coding agents, Phase 9 browser and desktop control, a workspace undo journal, voice, and plugins.
+This follows the 12-phase master plan, with `DEX.txt` as the original build order. The current build covers the core brain, safety work, Phase 4 UI, Phase 6 agent engine, Phase 7 background tasks with time budgets, resume, natural-language controls, routines, quiet hours, and model-unavailable pause/retry, Phase 8 research and coding agents, Phase 9 browser and desktop control, Phase 10 HUD and avatar states, a workspace undo journal, voice, and plugins.
 
 ## Status
 
@@ -21,7 +21,7 @@ Done:
 - Web search and readable page fetching over plain HTTP
 - Text CLI with Rich
 - PySide6 chat window with confirmation dialogs, live activity panel, memory panel, and Stop button
-- Settings dialog for model, host, owner, timezone, steps, planner, task budget, quiet hours, wake behavior, OBS host/port, and browser sites/headless/path
+- Settings dialog for model, host, owner, timezone, steps, planner, task budget, quiet hours, wake behavior, OBS host/port, browser sites/headless/path, accent color, reduced motion, and the show/hide hotkey
 - Planner, executor, observer, and verifier orchestration with retries and cancellation
 - Background task runner with persisted checkpoints, time budgets, manual and automatic resume, and a Tasks dialog
 - File-defined agents in `agents/` with background-tool restrictions and per-agent time/step budgets
@@ -33,15 +33,19 @@ Done:
 - Routines for reminders, instructions, and background tasks, with once/daily/weekly/monthly/interval/idle/startup schedules, a Routines dialog, and quiet hours
 - Undo journal for workspace file create, write, delete, and move operations, plus settings changes
 - Floating always-on-top pet orb with drag, hide/show chat, and saved position
+- Avatar states for idle, listening, thinking, and speaking
+- Command-center HUD with CPU/RAM/GPU gauges, a transcript-style log, and task/routine panels with next-run times
+- System tray with chat, command center, clipboard helper, avatar, hide-all, and quit actions
+- Global show/hide hotkey (`HUD_HOTKEY`, default `Ctrl+Alt+H`), hex accent theme, and reduced-motion option
+- Clipboard helper that can translate, summarise, explain, or fix copied text
 - Voice input with Vosk, energy-based VAD, and the wake word "02"
 - Speech output with pyttsx3, including think-tag and emoji cleanup
 - Plugin loader: drop a `.py` file into `plugins/` to add tools
 - Optional OBS control with confirmations
-- 124 pytest tests passing
+- 128 pytest tests passing
 
 Not built yet:
 
-- Phase 10: HUD and avatar states
 - Phase 12: PyInstaller packaging, installer, and startup option
 - Semantic memory with ChromaDB
 
@@ -88,6 +92,7 @@ Other modes:
 ```bash
 python main.py --ui
 python main.py --pet
+python main.py --hud
 python main.py --voice
 python main.py --session work
 python main.py --clear
@@ -133,7 +138,17 @@ If you say only "02", 02 listens for the next utterance as the command. The reco
 
 Set `WAKE_REQUIRED=false` in `.env` to talk without the wake word. Set `MIC_DEVICE` to a device index from `python -c "import sounddevice; print(sounddevice.query_devices())"` if the default microphone is wrong.
 
-Voice currently runs sequentially: listen, answer, speak. There is no push-to-talk hotkey yet, and no self-echo problem because the microphone is not open while 02 speaks.
+Voice currently runs sequentially: listen, answer, speak. There is no push-to-talk hotkey yet, and no self-echo problem because the microphone is not open while 02 speaks. In the desktop UI, the Listen button performs one listening turn; it sends the recognized text through the normal chat flow.
+
+## Command center and avatar
+
+`--hud` opens the command center; from the desktop window, use the Command center button or tray menu. The HUD refreshes system gauges every 2 seconds, shows CPU, RAM, and NVIDIA GPU utilization when `nvidia-smi` is available, and keeps a transcript-style log of conversation and tool activity. The Tasks and Routines tabs list recent background tasks and routines with their next run times.
+
+The floating avatar is draggable, always on top, and saves its position. It changes between idle, listening, thinking, and speaking. In the desktop window, thinking starts when a request is sent and speaking briefly follows a reply; the Listen button changes it to listening while the microphone is open. When launched with `--pet`, the chat window is hidden by default; the global show/hide hotkey or tray menu brings it back.
+
+A system tray menu can show or hide the chat, open the command center or clipboard helper, toggle the avatar, hide all windows, or quit 02. `HUD_HOTKEY` controls the global hotkey, and `THEME_COLOR` accepts a hex accent color such as `#4da3ff`. Set `REDUCE_MOTION=true` to reduce avatar motion and blinking.
+
+The Clipboard helper shows the current clipboard and offers Translate, Summarise, Explain, or Fix. Selecting an action sends a prompt containing the copied text to 02; it does not send data anywhere except your local Ollama model and normal approved tools.
 
 ## Project layout
 
@@ -200,11 +215,17 @@ voice/
   setup.py              downloads the Vosk model
   speak.py              pyttsx3 speech with text cleanup
 ui/
-  window.py             PySide6 chat, activity, memory dialog, Stop
+  window.py             PySide6 chat, voice input, activity, memory dialog, Stop
+  hud.py                command-center HUD with metrics, transcript, tasks, and routines
+  pet.py                floating avatar with saved position and state colors
+  tray.py               system tray menu and icon
+  clipboard.py          clipboard preview and Translate/Summarise/Explain/Fix actions
+  metrics.py            CPU, RAM, and NVIDIA GPU sampling
+  hotkey.py             global hotkey parsing and Windows registration
+  text_actions.py       prompt templates for clipboard actions
   settings.py           settings form that updates .env
   tasks.py              background task list, cancel, resume, and result viewer
   routines.py           scheduled routine list and deletion
-  pet.py                floating always-on-top pet orb
 data/                   02.db, screenshots, Vosk model (gitignored)
 workspace/              the only folder file tools can touch (gitignored)
 web/                    earlier TypeScript web prototype, for reference
@@ -307,7 +328,7 @@ Files in `plugins/` are loaded at startup. Each plugin must expose a `tools()` f
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-The suite covers memory and facts, session scoping, note search, task lifecycle, interruption limits and resume, model-unavailable pause/retry, task status/stop/write-up/amend controls, confirmation denial, argument validation, result statuses, tool timeouts, sensitive-argument redaction, the repeat-call guard, agent event callbacks and cancellation, planner parsing, verifier statuses, orchestrator retries, cancellation and time budgets, background task checkpoints, budgets, resume and cancellation, routine scheduling including idle resets, quiet-hours windows, routine grace skips, agent-file parsing and background-tool restrictions, SSRF address checks, research planning/reporting, quote verification, hallucinated-quote omission, search-snippet exclusion, saved-page evidence, research task integration, Git checkpoints, coding proposal/approval gating, protected paths, syntax validation, and a real pytest run in a temporary workspace, approved-site browser policy including subdomains and redirects, sensitive form-field refusal, hidden confirmation values, desktop self-protection, app focus/close behavior, volume and brightness level/change/ask semantics, undo journal create/write/delete/move/settings restoration, env-file updates, the workspace path sandbox, OBS metadata, plugin loading, web HTML/RSS parsing, think-tag filtering, untrusted wrapping, prompt facts, and wake-word extraction.
+The suite covers memory and facts, session scoping, note search, task lifecycle, interruption limits and resume, model-unavailable pause/retry, task status/stop/write-up/amend controls, confirmation denial, argument validation, result statuses, tool timeouts, sensitive-argument redaction, the repeat-call guard, agent event callbacks and cancellation, planner parsing, verifier statuses, orchestrator retries, cancellation and time budgets, background task checkpoints, budgets, resume and cancellation, routine scheduling including idle resets, quiet-hours windows, routine grace skips, agent-file parsing and background-tool restrictions, SSRF address checks, research planning/reporting, quote verification, hallucinated-quote omission, search-snippet exclusion, saved-page evidence, research task integration, Git checkpoints, coding proposal/approval gating, protected paths, syntax validation, and a real pytest run in a temporary workspace, approved-site browser policy including subdomains and redirects, sensitive form-field refusal, hidden confirmation values, desktop self-protection, app focus/close behavior, volume and brightness level/change/ask semantics, GPU metric parsing, hotkey parsing, hex theme validation, clipboard prompts, undo journal create/write/delete/move/settings restoration, env-file updates, the workspace path sandbox, OBS metadata, plugin loading, web HTML/RSS parsing, think-tag filtering, untrusted wrapping, prompt facts, and wake-word extraction.
 
 ## Environment limits
 
@@ -322,12 +343,13 @@ The working substitutes are Vosk for speech recognition, plain HTTP for web read
 
 Following the master plan:
 
-1. Start Phase 10: HUD and avatar states.
-2. Later: ChromaDB semantic memory and Phase 12 packaging.
+1. Start Phase 12: packaging, installer, and startup option.
+2. Later: ChromaDB semantic memory if recall quality becomes poor.
 
 ## Safety notes
 
 - Never store passwords, API keys, or card numbers in notes or memory.
+- Clipboard text can contain private information; review it before using the Clipboard helper.
 - Keep `BROWSER_ALLOWED_SITES` narrow; approved domains can contain sensitive sessions.
 - Browser form filling never submits automatically and refuses sensitive fields, but still review every confirmation.
 - Keep `workspace/` for file operations; do not widen the path sandbox casually.
