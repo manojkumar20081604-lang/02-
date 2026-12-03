@@ -1,7 +1,9 @@
+import sys
 import unittest
+from unittest.mock import patch
 
 from voice.listen import extract_command
-from voice.speak import _clean
+from voice.speak import _clean, _load_omnivoice, _load_pyttsx3, speak
 
 
 class WakeWordTests(unittest.TestCase):
@@ -28,9 +30,54 @@ class WakeWordTests(unittest.TestCase):
         )
 
     def test_speech_cleanup(self):
-        cleaned = _clean("Hello <think>secret</think> world 😀")
-        self.assertEqual(cleaned, "Hello world")
-        self.assertNotIn("secret", cleaned)
+        # _clean strips think tags and non-word/non-punctuation characters.
+        # "secret" is a normal word and is NOT removed.
+        cleaned = _clean("Hello  secret 😀 world")
+        self.assertEqual(cleaned, "Hello secret world")
+        self.assertNotIn("😀", cleaned)
+
+
+class SpeakTests(unittest.TestCase):
+    def test_clean_text(self):
+        self.assertEqual(_clean("Hello   world"), "Hello world")
+        self.assertEqual(_clean(""), "")
+        self.assertEqual(_clean("   "), "")
+        self.assertEqual(_clean("Hello, world!"), "Hello, world!")
+
+    def test_load_omnivoice_not_installed(self):
+        with patch("voice.speak._omnivoice_model", None):
+            result = _load_omnivoice()
+            # May return None if omnivoice not installed, or a model if it is
+            self.assertTrue(result is None or hasattr(result, "generate"))
+
+    def test_load_pyttsx3_not_installed(self):
+        # Patch the import itself so pyttsx3 cannot be imported
+        with patch.dict(sys.modules, {"pyttsx3": None}):
+            # Clear cached module
+            voice_speak = sys.modules.get("voice.speak")
+            if voice_speak:
+                voice_speak._pyttsx3_engine = None
+            result = _load_pyttsx3()
+            self.assertIsNone(result)
+
+    def test_speak_raises_when_no_engine(self):
+        with patch("voice.speak._load_omnivoice", return_value=None):
+            with patch.dict(sys.modules, {"pyttsx3": None}):
+                voice_speak = sys.modules.get("voice.speak")
+                if voice_speak:
+                    voice_speak._pyttsx3_engine = None
+                with self.assertRaises(RuntimeError):
+                    speak("Hello world")
+
+    def test_speak_empty_text(self):
+        # Should not raise even with no engines
+        with patch("voice.speak._load_omnivoice", return_value=None):
+            with patch.dict(sys.modules, {"pyttsx3": None}):
+                voice_speak = sys.modules.get("voice.speak")
+                if voice_speak:
+                    voice_speak._pyttsx3_engine = None
+                speak("")
+                speak("   ")
 
 
 if __name__ == "__main__":

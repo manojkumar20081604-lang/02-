@@ -157,6 +157,11 @@ class Settings:
     )
     phone_dashboard_ssl_cert: str = os.getenv("PHONE_DASHBOARD_SSL_CERT", "").strip()
     phone_dashboard_ssl_key: str = os.getenv("PHONE_DASHBOARD_SSL_KEY", "").strip()
+    omnivoice_enabled: bool = _env_bool("OMNIVOICE_ENABLED", True)
+    omnivoice_ref_audio: str = os.getenv("OMNIVOICE_REF_AUDIO", "").strip()
+    omnivoice_ref_text: str = os.getenv("OMNIVOICE_REF_TEXT", "").strip()
+    omnivoice_device: str = os.getenv("OMNIVOICE_DEVICE", "cpu").strip() or "cpu"
+    omnivoice_dtype: str = os.getenv("OMNIVOICE_DTYPE", "float32").strip() or "float32"
 
     @property
     def db_path(self) -> Path:

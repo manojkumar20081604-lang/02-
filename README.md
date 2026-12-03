@@ -39,7 +39,7 @@ Done:
 - Global show/hide hotkey (`HUD_HOTKEY`, default `Ctrl+Alt+H`), hex accent theme, and reduced-motion option
 - Clipboard helper that can translate, summarise, explain, or fix copied text
 - Voice input with Vosk, energy-based VAD, and the wake word "02"
-- Speech output with pyttsx3, including think-tag and emoji cleanup
+- Speech output with OmniVoice (zero-shot TTS, 600+ languages, voice cloning), with pyttsx3 fallback
 - Plugin loader: drop a `.py` file into `plugins/` to add tools
 - Optional OBS control with confirmations
 - Windows auto-start via `AUTO_START` (toggle in Settings)
@@ -218,7 +218,7 @@ plugins/
 voice/
   listen.py             Vosk recognition, VAD, wake word
   setup.py              downloads the Vosk model
-  speak.py              pyttsx3 speech with text cleanup
+  speak.py              OmniVoice zero-shot TTS with pyttsx3 fallback
 ui/
   window.py             PySide6 chat, voice input, activity, memory dialog, Stop
   hud.py                command-center HUD with metrics, transcript, tasks, and routines
@@ -325,6 +325,31 @@ OBS_PASSWORD=your-password
 ```
 
 If OBS is not running, the OBS tools return a clear connection error instead of crashing. Starting or stopping a stream always requires confirmation.
+
+## OmniVoice (Speech Output)
+
+Speech output uses OmniVoice, a zero-shot TTS model supporting 600+ languages with voice cloning. Set these in `.env`:
+
+```text
+OMNIVOICE_ENABLED=true
+OMNIVOICE_REF_AUDIO=
+OMNIVOICE_REF_TEXT=
+OMNIVOICE_DEVICE=cpu
+OMNIVOICE_DTYPE=float32
+```
+
+- `OMNIVOICE_ENABLED=true` — enable OmniVoice (falls back to pyttsx3 if unavailable)
+- `OMNIVOICE_REF_AUDIO` — path to a reference audio file for voice cloning (optional)
+- `OMNIVOICE_REF_TEXT` — transcription of the reference audio (optional)
+- `OMNIVOICE_DEVICE` — `cpu`, `cuda`, or `mps` (default: `cpu`)
+- `OMNIVOICE_DTYPE` — `float32`, `float16`, or `bfloat16` (default: `float32`)
+
+OmniVoice requires PyTorch. Install it separately based on your hardware:
+- NVIDIA GPU: `pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128`
+- Apple Silicon: `pip install torch torchaudio`
+- CPU only: `pip install torch torchaudio`
+
+If OmniVoice is not available, 02 falls back to pyttsx3.
 
 ## Plugins
 

@@ -2,3 +2,9 @@ vosk>=0.3.45
 sounddevice>=0.4.6
 numpy>=1.26
 pyttsx3>=2.90
+omnivoice>=0.1.0
+
+# OmniVoice requires PyTorch. Install separately based on your hardware:
+#   NVIDIA GPU:   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
+#   Apple Silicon: pip install torch torchaudio
+#   CPU only:     pip install torch torchaudio
