@@ -89,6 +89,21 @@ class Memory:
                     message TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS routines (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    schedule TEXT NOT NULL,
+                    when_value TEXT NOT NULL DEFAULT '',
+                    next_run TEXT,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    last_run TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_routines_due ON routines(enabled, next_run);
                 """
             )
             task_columns = {
@@ -364,3 +379,108 @@ class Memory:
                     (status, count, _now(), row["id"]),
                 )
             return len(rows)
+
+    def create_routine(
+        self,
+        name: str,
+        action: str,
+        payload: str,
+        schedule: str,
+        when_value: str,
+        next_run: str | None,
+    ) -> int:
+        now = _now()
+        with self._open() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO routines
+                    (name, action, payload, schedule, when_value, next_run,
+                     enabled, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+                """,
+                (
+                    name[:200],
+                    action,
+                    payload,
+                    schedule,
+                    when_value,
+                    next_run,
+                    now,
+                    now,
+                ),
+            )
+            return int(cursor.lastrowid)
+
+    def get_routine(self, routine_id: int) -> dict[str, str] | None:
+        with self._open() as connection:
+            row = connection.execute(
+                "SELECT * FROM routines WHERE id = ?",
+                (routine_id,),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_routines(
+        self,
+        include_disabled: bool = True,
+        limit: int = 100,
+    ) -> list[dict[str, str]]:
+        query = "SELECT * FROM routines"
+        if not include_disabled:
+            query += " WHERE enabled = 1"
+        query += " ORDER BY id DESC LIMIT ?"
+        with self._open() as connection:
+            rows = connection.execute(
+                query,
+                (max(1, min(limit, 200)),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def due_routines(self, now_iso: str) -> list[dict[str, str]]:
+        with self._open() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM routines
+                WHERE enabled = 1
+                  AND next_run IS NOT NULL
+                  AND next_run <= ?
+                ORDER BY next_run
+                """,
+                (now_iso,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_routine(
+        self,
+        routine_id: int,
+        next_run: str | None = None,
+        enabled: bool | None = None,
+        last_run: str | None = None,
+        clear_next_run: bool = False,
+    ) -> None:
+        with self._open() as connection:
+            connection.execute(
+                """
+                UPDATE routines
+                SET next_run = CASE WHEN ? THEN NULL ELSE COALESCE(?, next_run) END,
+                    enabled = COALESCE(?, enabled),
+                    last_run = COALESCE(?, last_run),
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    1 if clear_next_run else 0,
+                    next_run,
+                    None if enabled is None else int(enabled),
+                    last_run,
+                    _now(),
+                    routine_id,
+                ),
+            )
+
+    def delete_routine(self, routine_id: int) -> bool:
+        with self._open() as connection:
+            cursor = connection.execute(
+                "DELETE FROM routines WHERE id = ?",
+                (routine_id,),
+            )
+            return cursor.rowcount > 0

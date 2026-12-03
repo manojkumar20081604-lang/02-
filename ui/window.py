@@ -21,7 +21,10 @@ from PySide6.QtWidgets import (
 )
 
 from config import settings
+from routines.engine import RoutineScheduler
 from tasks.runner import TaskRunner
+from tasks.tools import task_tools
+from ui.routines import RoutinesDialog
 from ui.settings import SettingsDialog
 from ui.tasks import TasksDialog
 
@@ -181,6 +184,15 @@ class ChatWindow(QWidget):
             self.agent.registry,
             on_event=self._emit_task_event,
         )
+        for tool in task_tools(self.tasks):
+            self.agent.registry.register(tool)
+
+        self.routine_events = ActivityBridge()
+        self.routine_events.event.connect(self.on_routine_event)
+        self.routines = RoutineScheduler(
+            self.agent.memory,
+            on_event=self._emit_routine_event,
+        )
 
         self.setWindowTitle(f"{settings.assistant_name} - Chat")
         self.resize(900, 680)
@@ -239,6 +251,9 @@ class ChatWindow(QWidget):
         self.tasks_button = QPushButton("Tasks")
         self.tasks_button.clicked.connect(self.open_tasks)
         status_row.addWidget(self.tasks_button)
+        self.routines_button = QPushButton("Routines")
+        self.routines_button.clicked.connect(self.open_routines)
+        status_row.addWidget(self.routines_button)
         layout.addLayout(status_row)
 
         for message in self.agent.memory.get_history(self.session, 20):
@@ -351,6 +366,43 @@ class ChatWindow(QWidget):
     def _emit_task_event(self, task_id: int, event: dict) -> None:
         self.task_events.event.emit((task_id, event))
 
+    def _emit_routine_event(self, event: dict) -> None:
+        self.routine_events.event.emit(event)
+
+    def on_routine_event(self, event: Any) -> None:
+        if not isinstance(event, dict):
+            return
+        kind = event.get("type")
+        stamp = time.strftime("%H:%M:%S")
+        name = str(event.get("name", "routine"))
+        if kind == "routine_skipped":
+            self.append_activity(
+                f"[{stamp}] routine '{name}' skipped: {event.get('reason', '')}",
+                "#f2c94c",
+            )
+            return
+        if kind == "routine_error":
+            self.append_activity(
+                f"[{stamp}] routine scheduler error: {event.get('message', '')}",
+                "#eb5757",
+            )
+            return
+        if kind != "routine":
+            return
+
+        action = str(event.get("action", "reminder"))
+        payload = str(event.get("payload", ""))
+        quiet = bool(event.get("quiet"))
+        suffix = " (quiet hours)" if quiet else ""
+        self.append_activity(
+            f"[{stamp}] routine '{name}' fired: {action}{suffix}",
+            "#6fcf97",
+        )
+        if action == "reminder":
+            self.append(settings.assistant_name, f"Reminder: {payload}")
+            return
+        self._start_background_text(payload)
+
     def on_task_event(self, payload: Any) -> None:
         if not isinstance(payload, tuple) or len(payload) != 2:
             return
@@ -414,6 +466,15 @@ class ChatWindow(QWidget):
                 f"   bg#{task_id} task failed: {event.get('message', '')}",
                 "#eb5757",
             )
+        elif kind == "task_paused":
+            retry_in = int(event.get("retry_in", 0))
+            self.append_activity(
+                f"[{stamp}] bg#{task_id} paused; retrying in {retry_in}s: "
+                f"{event.get('message', '')}",
+                "#f2c94c",
+            )
+            if self.worker is None:
+                self.status.setText(f"Background task #{task_id} paused")
         elif kind == "budget_exhausted":
             completed = event.get("completed", 0)
             self.append_activity(
@@ -425,22 +486,30 @@ class ChatWindow(QWidget):
         text = self.input.text().strip()
         if not text:
             return
+        if self._start_background_text(text):
+            self.routines.mark_activity()
+            self.input.clear()
+
+    def _start_background_text(self, text: str) -> bool:
         try:
             task_id = self.tasks.start(text)
         except Exception as exc:
             QMessageBox.information(self, "Background task", str(exc))
-            return
+            return False
 
-        self.input.clear()
         self.append_activity(
             f"[{time.strftime('%H:%M:%S')}] background task #{task_id} started: {text}",
             "#4da3ff",
         )
         if self.worker is None:
             self.status.setText(f"Background task #{task_id} running")
+        return True
 
     def open_tasks(self) -> None:
         TasksDialog(self.tasks, self).exec()
+
+    def open_routines(self) -> None:
+        RoutinesDialog(self.agent.memory, self).exec()
 
     def _resume_next_interrupted(self) -> None:
         if not self.auto_resume:
@@ -460,6 +529,7 @@ class ChatWindow(QWidget):
         if not text or self.worker is not None:
             return
 
+        self.routines.mark_activity()
         self.input.clear()
         self.append("You", text)
         self.append_activity(
@@ -514,6 +584,8 @@ class ChatWindow(QWidget):
 def run_ui(agent, pet: bool = False) -> int:
     app = QApplication.instance() or QApplication([])
     window = ChatWindow(agent, auto_resume=True)
+    window.routines.start()
+    app.aboutToQuit.connect(window.routines.stop)
 
     if pet:
         from ui.pet import PetWindow

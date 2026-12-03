@@ -3,6 +3,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -10,12 +11,18 @@ from unittest.mock import patch
 from brain.agent import Agent
 from brain.memory import Memory
 from brain.prompts import system_prompt
+from brain.provider import ModelUnavailableError
 from brain.text import strip_think
 from agent.orchestrator import Orchestrator
 from agent.planner import Planner
 from agent.verifier import verify
 from config import update_env_file
+from routines import schedule
+from routines.engine import RoutineScheduler
+from routines.quiet_hours import in_quiet_hours
+from routines.tools import routine_tools
 from tasks.runner import TaskRunner
+from tasks.tools import task_tools
 from security.untrusted import wrap_untrusted
 from tools.files import _resolve, file_tools, undo_tools
 from tools.notes import note_tools
@@ -499,6 +506,18 @@ class UndoToolTests(unittest.TestCase):
         self.assertIn("Nothing to undo", str(result))
         self.assertTrue((self.root / "notes" / "big.txt").is_file())
 
+    def test_settings_then_undo_restores_env(self):
+        env_path = self.root / ".env"
+        env_path.write_text("OLD=1\n", encoding="utf-8")
+        self.journal.record("settings", str(env_path), before=b"OLD=1\n")
+        env_path.write_text("NEW=2\n", encoding="utf-8")
+
+        with patch("tools.files.ENV_PATH", env_path):
+            result = self.tools["undo_last"].func()
+
+        self.assertIn("Undid settings", str(result))
+        self.assertEqual(env_path.read_text(encoding="utf-8"), "OLD=1\n")
+
 
 class ObsToolTests(unittest.TestCase):
     def test_permissions(self):
@@ -971,6 +990,64 @@ class SlowTaskOrchestrator:
         return "Stopped by user."
 
 
+class KeepRunningTaskOrchestrator:
+    def __init__(self, memory, registry, max_seconds=None):
+        self.observer = SimpleNamespace(task_status="running", observations=[])
+
+    def run(self, prompt, session, event_callback, cancel_event, resume=None):
+        event_callback(
+            {
+                "type": "plan",
+                "steps": ["first step"],
+                "fallback": True,
+                "resumed": resume is not None,
+            }
+        )
+        event_callback(
+            {
+                "type": "step_start",
+                "index": 0,
+                "total": 1,
+                "goal": "first step",
+            }
+        )
+        while not cancel_event.is_set():
+            time.sleep(0.01)
+        return "Stopped by user."
+
+
+class FlakyTaskOrchestrator:
+    attempts = 0
+
+    def __init__(self, memory, registry, max_seconds=None):
+        self.observer = SimpleNamespace(task_status="done", observations=[])
+
+    def run(self, prompt, session, event_callback, cancel_event, resume=None):
+        FlakyTaskOrchestrator.attempts += 1
+        if FlakyTaskOrchestrator.attempts == 1:
+            raise ModelUnavailableError("Ollama is offline")
+        event_callback(
+            {
+                "type": "step_start",
+                "index": 0,
+                "total": 1,
+                "goal": "one",
+            }
+        )
+        event_callback(
+            {
+                "type": "step_result",
+                "index": 0,
+                "total": 1,
+                "goal": "one",
+                "status": "done",
+                "attempts": 1,
+                "observation": "recovered",
+            }
+        )
+        return "recovered"
+
+
 class TaskRunnerTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -1130,6 +1207,368 @@ class TaskRunnerTests(unittest.TestCase):
             runner.wait(5)
 
         self.assertIsNone(runner.current_id)
+
+    def test_model_unavailable_pauses_and_retries(self):
+        FlakyTaskOrchestrator.attempts = 0
+        events = []
+        finished = threading.Event()
+
+        def on_event(task_id, event):
+            events.append((task_id, event))
+            if event["type"] == "task_finished":
+                finished.set()
+
+        runner = TaskRunner(
+            self.memory,
+            self.registry,
+            on_event=on_event,
+            retry_delay_seconds=0.01,
+        )
+        with patch("tasks.runner.Orchestrator", FlakyTaskOrchestrator):
+            task_id = runner.start("do it")
+            self.assertTrue(finished.wait(5))
+
+        task = self.memory.get_task(task_id)
+        self.assertEqual(task["status"], "done")
+        self.assertIn("recovered", task["checkpoint"])
+        kinds = [event["type"] for _, event in events]
+        self.assertIn("task_paused", kinds)
+        self.assertIn("task_finished", kinds)
+        self.assertEqual(FlakyTaskOrchestrator.attempts, 2)
+
+    def test_task_control_status_stop_and_writeup(self):
+        events = []
+        finished = threading.Event()
+
+        def on_event(task_id, event):
+            events.append((task_id, event))
+            if event["type"] == "task_finished":
+                finished.set()
+
+        runner = TaskRunner(self.memory, self.registry, on_event=on_event)
+        tools = {tool.name: tool.func for tool in task_tools(runner)}
+        self.assertIn("No background tasks yet.", tools["task_status"]())
+
+        with patch("tasks.runner.Orchestrator", KeepRunningTaskOrchestrator):
+            task_id = runner.start("check the workspace")
+            time.sleep(0.15)
+            self.assertEqual(runner.current_id, task_id)
+            status_text = tools["task_status"]()
+            self.assertIn(f"Task #{task_id} is running", status_text)
+
+            result = tools["write_up_task"]()
+            self.assertEqual(result.status, ResultStatus.STARTED, str(result))
+        assert finished.wait(5), (events, self.memory.get_task(task_id))
+
+        task = self.memory.get_task(task_id)
+        self.assertEqual(task["status"], "done")
+        self.assertIn("Stopped before any step completed", task["checkpoint"])
+
+
+
+
+class RoutineScheduleTests(unittest.TestCase):
+    def setUp(self):
+        self.zone = schedule.local_zone()
+        self.now = datetime(2026, 12, 2, 10, 0, tzinfo=self.zone)
+
+    def test_daily_next_run(self):
+        self.assertEqual(
+            schedule.next_run("daily", "09:00", self.now),
+            datetime(2026, 12, 3, 9, 0, tzinfo=self.zone),
+        )
+        self.assertEqual(
+            schedule.next_run("daily", "11:00", self.now),
+            datetime(2026, 12, 2, 11, 0, tzinfo=self.zone),
+        )
+
+    def test_weekly_and_monthly(self):
+        self.assertEqual(
+            schedule.next_run("weekly", "Friday 17:00", self.now),
+            datetime(2026, 12, 4, 17, 0, tzinfo=self.zone),
+        )
+        self.assertEqual(
+            schedule.next_run("monthly", "1 09:00", self.now),
+            datetime(2027, 1, 1, 9, 0, tzinfo=self.zone),
+        )
+
+    def test_interval_once_and_descriptions(self):
+        self.assertEqual(
+            schedule.next_run("interval", "30", self.now),
+            self.now + timedelta(minutes=30),
+        )
+        self.assertEqual(
+            schedule.next_run("idle", "20", self.now),
+            self.now + timedelta(minutes=20),
+        )
+        once = schedule.first_run("once", "2026-12-05T09:30", self.now)
+        self.assertEqual(once, datetime(2026, 12, 5, 9, 30, tzinfo=self.zone))
+        self.assertEqual(
+            schedule.describe("weekly", "Friday 17:00"),
+            "weekly on Friday 17:00",
+        )
+        self.assertEqual(schedule.describe("idle", "20"), "after 20 minutes idle")
+
+    def test_invalid_schedules(self):
+        with self.assertRaises(ValueError):
+            schedule.next_run("weekly", "Funday 17:00", self.now)
+        with self.assertRaises(ValueError):
+            schedule.next_run("monthly", "31 09:00", self.now)
+        with self.assertRaises(ValueError):
+            schedule.next_run("interval", "0", self.now)
+        with self.assertRaises(ValueError):
+            schedule.next_run("idle", "0", self.now)
+
+
+class QuietHoursTests(unittest.TestCase):
+    def test_overnight_window(self):
+        self.assertTrue(
+            in_quiet_hours(datetime(2026, 1, 1, 23, 30), "23:00", "07:00")
+        )
+        self.assertTrue(
+            in_quiet_hours(datetime(2026, 1, 1, 6, 59), "23:00", "07:00")
+        )
+        self.assertFalse(
+            in_quiet_hours(datetime(2026, 1, 1, 7, 0), "23:00", "07:00")
+        )
+        self.assertFalse(
+            in_quiet_hours(datetime(2026, 1, 1, 12, 0), "23:00", "07:00")
+        )
+
+    def test_day_window_and_disabled(self):
+        self.assertTrue(
+            in_quiet_hours(datetime(2026, 1, 1, 9, 0), "09:00", "17:00")
+        )
+        self.assertFalse(
+            in_quiet_hours(datetime(2026, 1, 1, 17, 0), "09:00", "17:00")
+        )
+        self.assertFalse(
+            in_quiet_hours(
+                datetime(2026, 1, 1, 12, 0),
+                "09:00",
+                "17:00",
+                enabled=False,
+            )
+        )
+
+
+class RoutineMemoryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.memory = Memory(Path(self.temp_dir.name) / "test.db")
+        self.memory.init()
+        self.now = datetime(2026, 12, 2, 10, 0, tzinfo=timezone.utc)
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_routine_lifecycle(self):
+        routine_id = self.memory.create_routine(
+            "standup",
+            "reminder",
+            "Stand up",
+            "daily",
+            "09:00",
+            schedule.to_utc(self.now),
+        )
+        self.assertEqual(len(self.memory.list_routines()), 1)
+        self.assertEqual(
+            len(self.memory.due_routines(schedule.to_utc(self.now))),
+            1,
+        )
+        self.memory.update_routine(
+            routine_id,
+            next_run=schedule.to_utc(self.now + timedelta(days=1)),
+            last_run=schedule.to_utc(self.now),
+        )
+        self.assertEqual(
+            len(self.memory.due_routines(schedule.to_utc(self.now))),
+            0,
+        )
+        self.assertTrue(self.memory.delete_routine(routine_id))
+        self.assertIsNone(self.memory.get_routine(routine_id))
+
+
+class RoutineToolTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.memory = Memory(Path(self.temp_dir.name) / "test.db")
+        self.memory.init()
+        self.tools = {tool.name: tool.func for tool in routine_tools(self.memory)}
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_add_list_and_remove(self):
+        result = self.tools["add_routine"](
+            "stretch",
+            "reminder",
+            "Stretch",
+            "daily",
+            "09:00",
+        )
+        self.assertEqual(result.status, ResultStatus.DONE)
+        listing = self.tools["list_routines"]()
+        self.assertIn("stretch", listing)
+        routine_id = self.memory.list_routines()[0]["id"]
+        removed = self.tools["remove_routine"](int(routine_id))
+        self.assertEqual(removed.status, ResultStatus.DONE)
+        self.assertEqual(self.memory.list_routines(), [])
+
+    def test_rejects_bad_action_and_past_once(self):
+        with self.assertRaises(ValueError):
+            self.tools["add_routine"]("x", "explode", "x", "daily", "09:00")
+        with self.assertRaises(ValueError):
+            self.tools["add_routine"](
+                "x",
+                "reminder",
+                "x",
+                "once",
+                "2000-01-01T10:00",
+            )
+
+    def test_adds_idle_routine(self):
+        result = self.tools["add_routine"](
+            "quiet check",
+            "instruction",
+            "Review the day",
+            "idle",
+            "30",
+        )
+        self.assertEqual(result.status, ResultStatus.DONE)
+        routine = self.memory.list_routines()[0]
+        self.assertEqual(routine["schedule"], "idle")
+        self.assertEqual(routine["when_value"], "30")
+        self.assertIsNotNone(routine["next_run"])
+
+
+class RoutineSchedulerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.memory = Memory(Path(self.temp_dir.name) / "test.db")
+        self.memory.init()
+        self.now = datetime(2026, 12, 2, 10, 0, tzinfo=timezone.utc)
+        self.events = []
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def _scheduler(self, quiet=False):
+        return RoutineScheduler(
+            self.memory,
+            on_event=self.events.append,
+            now_func=lambda: self.now,
+            quiet_func=lambda local: quiet,
+        )
+
+    def test_fires_due_routine_and_advances(self):
+        self.memory.create_routine(
+            "stretch",
+            "reminder",
+            "Stretch",
+            "daily",
+            "09:00",
+            schedule.to_utc(self.now - timedelta(minutes=1)),
+        )
+        self._scheduler().tick()
+        self.assertEqual(len(self.events), 1)
+        self.assertEqual(self.events[0]["type"], "routine")
+        self.assertEqual(self.events[0]["action"], "reminder")
+        routine = self.memory.list_routines()[0]
+        zone = schedule.local_zone()
+        expected = datetime(2026, 12, 3, 9, 0, tzinfo=zone)
+        self.assertEqual(routine["next_run"], schedule.to_utc(expected))
+
+    def test_quiet_event(self):
+        self.memory.create_routine(
+            "stretch",
+            "reminder",
+            "Stretch",
+            "daily",
+            "09:00",
+            schedule.to_utc(self.now - timedelta(minutes=1)),
+        )
+        self._scheduler(quiet=True).tick()
+        self.assertTrue(self.events[0]["quiet"])
+
+    def test_missed_routine_is_skipped(self):
+        self.memory.create_routine(
+            "late",
+            "reminder",
+            "Late",
+            "daily",
+            "09:00",
+            schedule.to_utc(self.now - timedelta(hours=3)),
+        )
+        self._scheduler().tick()
+        self.assertEqual(self.events[0]["type"], "routine_skipped")
+        routine = self.memory.list_routines()[0]
+        self.assertIsNotNone(routine["next_run"])
+        self.assertEqual(int(routine["enabled"]), 1)
+
+    def test_once_disables_and_startup_runs_once_per_process(self):
+        self.memory.create_routine(
+            "once",
+            "reminder",
+            "Once",
+            "once",
+            "2026-12-02T10:00",
+            schedule.to_utc(self.now - timedelta(minutes=1)),
+        )
+        self.memory.create_routine(
+            "boot",
+            "instruction",
+            "Boot",
+            "startup",
+            "",
+            schedule.to_utc(self.now),
+        )
+        scheduler = self._scheduler()
+        scheduler.tick()
+        self.assertEqual(len(self.events), 2)
+        once = self.memory.list_routines(include_disabled=True)
+        by_name = {routine["name"]: routine for routine in once}
+        self.assertEqual(int(by_name["once"]["enabled"]), 0)
+        self.assertIsNone(by_name["once"]["next_run"])
+        self.assertEqual(int(by_name["boot"]["enabled"]), 1)
+        self.assertIsNone(by_name["boot"]["next_run"])
+        scheduler.tick()
+        self.assertEqual(len(self.events), 2)
+
+    def test_idle_fires_and_rearms(self):
+        self.memory.create_routine(
+            "idle",
+            "reminder",
+            "Idle",
+            "idle",
+            "15",
+            schedule.to_utc(self.now - timedelta(minutes=1)),
+        )
+        self._scheduler().tick()
+        self.assertEqual(len(self.events), 1)
+        self.assertEqual(self.events[0]["type"], "routine")
+        routine = self.memory.list_routines()[0]
+        zone = schedule.local_zone()
+        expected = self.now.astimezone(zone) + timedelta(minutes=15)
+        self.assertEqual(routine["next_run"], schedule.to_utc(expected))
+
+    def test_mark_activity_delays_idle(self):
+        self.memory.create_routine(
+            "idle",
+            "reminder",
+            "Idle",
+            "idle",
+            "15",
+            schedule.to_utc(self.now - timedelta(minutes=1)),
+        )
+        scheduler = self._scheduler()
+        scheduler.mark_activity()
+        routine = self.memory.list_routines()[0]
+        zone = schedule.local_zone()
+        expected = self.now.astimezone(zone) + timedelta(minutes=15)
+        self.assertEqual(routine["next_run"], schedule.to_utc(expected))
+        scheduler.tick()
+        self.assertEqual(self.events, [])
 
 
 if __name__ == "__main__":

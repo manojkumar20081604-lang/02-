@@ -9,6 +9,7 @@ from agent.planner import Planner
 from agent.verifier import verify
 from brain import llm
 from brain.memory import Memory
+from brain.provider import ModelUnavailableError
 from brain.text import strip_think
 from config import settings
 from tools.registry import ToolRegistry
@@ -194,6 +195,8 @@ class Orchestrator:
                         event_callback=on_event,
                         cancel_event=cancel_event,
                     )
+                except ModelUnavailableError:
+                    raise
                 except Exception as exc:
                     logger.exception("step executor failed")
                     output = f"Step executor error: {exc}"
@@ -314,6 +317,8 @@ class Orchestrator:
         try:
             response = llm.chat(messages, [])
             answer = strip_think(getattr(response.message, "content", "") or "").strip()
+        except ModelUnavailableError:
+            raise
         except Exception as exc:
             logger.warning("final answer synthesis failed: %s", exc)
             answer = ""

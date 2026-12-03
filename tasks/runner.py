@@ -1,10 +1,12 @@
 import json
 import logging
 import threading
+import time
 from typing import Any, Callable
 
 from agent.orchestrator import Orchestrator
 from brain.memory import Memory
+from brain.provider import ModelUnavailableError
 from config import settings
 from tools.registry import ToolRegistry
 
@@ -20,15 +22,19 @@ class TaskRunner:
         registry: ToolRegistry,
         on_event: TaskEventCallback | None = None,
         budget_seconds: float | None = None,
+        retry_delay_seconds: float = 300.0,
     ) -> None:
         self.memory = memory
         self.registry = registry
         self.on_event = on_event
         self.budget_seconds = budget_seconds
+        self.retry_delay_seconds = max(0.0, retry_delay_seconds)
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._cancel_event: threading.Event | None = None
         self._current_id: int | None = None
+        self._amendments: list[str] = []
+        self._writeup_requested = threading.Event()
 
     @property
     def current_id(self) -> int | None:
@@ -59,6 +65,8 @@ class TaskRunner:
             }
             self._current_id = task_id
             self._cancel_event = cancel_event
+            self._amendments = []
+            self._writeup_requested.clear()
             self._thread = threading.Thread(
                 target=self._run,
                 args=(task_id, prompt, task_session, cancel_event, checkpoint, None),
@@ -72,8 +80,8 @@ class TaskRunner:
         task = self.memory.get_task(task_id)
         if task is None:
             raise ValueError("Task not found.")
-        if task["status"] not in {"interrupted", "budget"}:
-            raise ValueError("Only interrupted or budget tasks can be resumed.")
+        if task["status"] not in {"interrupted", "budget", "paused"}:
+            raise ValueError("Only interrupted, paused, or budget tasks can be resumed.")
         try:
             checkpoint = json.loads(task["checkpoint"] or "{}")
         except json.JSONDecodeError as exc:
@@ -97,6 +105,8 @@ class TaskRunner:
             )
             self._current_id = task_id
             self._cancel_event = cancel_event
+            self._amendments = []
+            self._writeup_requested.clear()
             self._thread = threading.Thread(
                 target=self._run,
                 args=(task_id, prompt, task_session, cancel_event, checkpoint, checkpoint),
@@ -110,7 +120,7 @@ class TaskRunner:
         if self.is_running():
             return None
         for task in reversed(self.memory.list_tasks(50)):
-            if task["status"] != "interrupted":
+            if task["status"] not in {"interrupted", "paused"}:
                 continue
             try:
                 return self.resume(int(task["id"]))
@@ -124,6 +134,112 @@ class TaskRunner:
                 return False
             self._cancel_event.set()
             return True
+
+    def request_writeup(self) -> bool:
+        with self._lock:
+            if self._cancel_event is None or self._current_id is None:
+                return False
+            self._writeup_requested.set()
+            self._cancel_event.set()
+            return True
+
+    def amend(self, instruction: str) -> bool:
+        instruction = instruction.strip()
+        if not instruction:
+            raise ValueError("instruction cannot be empty")
+        with self._lock:
+            if self._cancel_event is None or self._current_id is None:
+                return False
+            self._amendments.append(instruction)
+            self._cancel_event.set()
+            return True
+
+    def status_text(self) -> str:
+        task_id = self.current_id
+        if task_id is None:
+            tasks = self.memory.list_tasks(5)
+            if not tasks:
+                return "No background tasks yet."
+            return "Recent tasks:\n" + "\n".join(
+                f"#{task['id']} [{task['status']}] {task['name']}" for task in tasks
+            )
+
+        task = self.memory.get_task(task_id)
+        if task is None:
+            return f"Task #{task_id} is no longer available."
+        try:
+            checkpoint = json.loads(task.get("checkpoint") or "{}")
+        except json.JSONDecodeError:
+            checkpoint = {}
+        steps = checkpoint.get("steps") or []
+        lines = [f"Task #{task_id} is {task['status']}."]
+        if steps:
+            last = steps[-1]
+            lines.append(
+                f"Last step {int(last.get('index', 0)) + 1}: "
+                f"{last.get('goal', '')} -> {last.get('status', '')}"
+            )
+            lines.append(f"Result: {str(last.get('observation', ''))[:600]}")
+        else:
+            lines.append("No steps have completed yet.")
+        if checkpoint.get("answer"):
+            lines.append(f"Current answer: {checkpoint['answer']}")
+        return "\n".join(lines)
+
+    def _take_amendments(self) -> list[str]:
+        with self._lock:
+            items = list(self._amendments)
+            self._amendments = []
+            return items
+
+    def _apply_amendments(
+        self,
+        task_id: int,
+        prompt: str,
+        checkpoint: dict[str, Any],
+    ) -> bool:
+        amendments = self._take_amendments()
+        if not amendments:
+            return False
+        plan = [str(step) for step in (checkpoint.get("plan") or [prompt])]
+        plan.extend(amendments)
+        checkpoint["plan"] = plan
+        checkpoint["answer"] = ""
+        self.memory.update_task(
+            task_id,
+            status="running",
+            checkpoint=json.dumps(checkpoint, ensure_ascii=False, default=str),
+        )
+        self._notify(
+            task_id,
+            {"type": "task_amended", "instructions": amendments},
+        )
+        return True
+
+    def _writeup_answer(self, checkpoint: dict[str, Any]) -> str:
+        steps = checkpoint.get("steps") or []
+        if not steps:
+            return "Stopped before any step completed."
+        lines = [
+            f"{int(step.get('index', 0)) + 1}. {step.get('goal', '')}: "
+            f"{str(step.get('observation', ''))[:1000]}"
+            for step in steps
+        ]
+        return "Stopped early. Work completed so far:\n" + "\n".join(lines)
+
+    def _complete_writeup(self, task_id: int, checkpoint: dict[str, Any]) -> None:
+        answer = self._writeup_answer(checkpoint)
+        self._writeup_requested.clear()
+        checkpoint["answer"] = answer
+        self.memory.update_task(
+            task_id,
+            status="done",
+            checkpoint=json.dumps(checkpoint, ensure_ascii=False, default=str),
+        )
+        self._notify(
+            task_id,
+            {"type": "task_finished", "status": "done", "answer": answer},
+        )
 
     def wait(self, timeout: float | None = None) -> bool:
         thread = self._thread
@@ -172,50 +288,128 @@ class TaskRunner:
                 if self.budget_seconds is not None
                 else max(1, settings.task_budget_minutes) * 60
             )
-            orchestrator = Orchestrator(
-                self.memory,
-                self.registry,
-                max_seconds=budget,
-            )
-            answer = orchestrator.run(
-                prompt,
-                session=session,
-                event_callback=handle,
-                cancel_event=cancel_event,
-                resume=resume,
-            )
-            status = orchestrator.observer.task_status
-            if status == "done" and any(
-                item.status == "unverified"
-                for item in orchestrator.observer.observations
-            ):
-                status = "unverified"
-            if status not in {"done", "unverified", "failed", "cancelled", "budget"}:
-                status = "done"
+            deadline = time.monotonic() + budget
+            resume_state = resume
+            while True:
+                remaining = max(0.0, deadline - time.monotonic())
+                try:
+                    orchestrator = Orchestrator(
+                        self.memory,
+                        self.registry,
+                        max_seconds=remaining,
+                    )
+                    answer = orchestrator.run(
+                        prompt,
+                        session=session,
+                        event_callback=handle,
+                        cancel_event=cancel_event,
+                        resume=resume_state,
+                    )
+                    if self._writeup_requested.is_set():
+                        self._complete_writeup(task_id, checkpoint)
+                        return
+                    status = orchestrator.observer.task_status
+                    if status == "done" and any(
+                        item.status == "unverified"
+                        for item in orchestrator.observer.observations
+                    ):
+                        status = "unverified"
+                    if status not in {
+                        "done",
+                        "unverified",
+                        "failed",
+                        "cancelled",
+                        "budget",
+                    }:
+                        status = "done"
+                    if self._apply_amendments(task_id, prompt, checkpoint):
+                        cancel_event.clear()
+                        resume_state = checkpoint
+                        continue
 
-            checkpoint["answer"] = answer
-            self.memory.update_task(
-                task_id,
-                status=status,
-                checkpoint=json.dumps(checkpoint, ensure_ascii=False, default=str),
-            )
-            self._notify(
-                task_id,
-                {"type": "task_finished", "status": status, "answer": answer},
-            )
-        except Exception as exc:
-            logger.exception("background task %s failed", task_id)
-            answer = f"Task error: {exc}"
-            checkpoint["answer"] = answer
-            self.memory.update_task(
-                task_id,
-                status="failed",
-                checkpoint=json.dumps(checkpoint, ensure_ascii=False, default=str),
-            )
-            self._notify(
-                task_id,
-                {"type": "task_finished", "status": "failed", "answer": answer},
-            )
+                    checkpoint["answer"] = answer
+                    self.memory.update_task(
+                        task_id,
+                        status=status,
+                        checkpoint=json.dumps(
+                            checkpoint, ensure_ascii=False, default=str
+                        ),
+                    )
+                    self._notify(
+                        task_id,
+                        {
+                            "type": "task_finished",
+                            "status": status,
+                            "answer": answer,
+                        },
+                    )
+                    return
+                except ModelUnavailableError as exc:
+                    if self._writeup_requested.is_set():
+                        self._complete_writeup(task_id, checkpoint)
+                        return
+                    amended = self._apply_amendments(task_id, prompt, checkpoint)
+                    if amended:
+                        cancel_event.clear()
+                    checkpoint["answer"] = ""
+                    self.memory.update_task(
+                        task_id,
+                        status="paused",
+                        checkpoint=json.dumps(
+                            checkpoint, ensure_ascii=False, default=str
+                        ),
+                    )
+                    self._notify(
+                        task_id,
+                        {
+                            "type": "task_paused",
+                            "message": str(exc),
+                            "retry_in": int(self.retry_delay_seconds),
+                        },
+                    )
+                    if cancel_event.wait(self.retry_delay_seconds):
+                        if self._writeup_requested.is_set():
+                            self._complete_writeup(task_id, checkpoint)
+                            return
+                        answer = "Stopped by user."
+                        checkpoint["answer"] = answer
+                        self.memory.update_task(
+                            task_id,
+                            status="cancelled",
+                            checkpoint=json.dumps(
+                                checkpoint, ensure_ascii=False, default=str
+                            ),
+                        )
+                        self._notify(
+                            task_id,
+                            {
+                                "type": "task_finished",
+                                "status": "cancelled",
+                                "answer": answer,
+                            },
+                        )
+                        return
+                    resume_state = checkpoint
+                except Exception as exc:
+                    logger.exception("background task %s failed", task_id)
+                    answer = f"Task error: {exc}"
+                    checkpoint["answer"] = answer
+                    self.memory.update_task(
+                        task_id,
+                        status="failed",
+                        checkpoint=json.dumps(
+                            checkpoint, ensure_ascii=False, default=str
+                        ),
+                    )
+                    self._notify(
+                        task_id,
+                        {
+                            "type": "task_finished",
+                            "status": "failed",
+                            "answer": answer,
+                        },
+                    )
+                    return
         finally:
             with self._lock:
                 if self._current_id == task_id:

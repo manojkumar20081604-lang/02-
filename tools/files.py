@@ -1,7 +1,7 @@
 import base64
 from pathlib import Path
 
-from config import settings
+from config import ENV_PATH, settings
 from security.untrusted import wrap_untrusted
 from tools.registry import Permission, ResultStatus, Tool, ToolResult
 from undo.journal import UndoJournal
@@ -199,6 +199,18 @@ def undo_last(journal: UndoJournal) -> ToolResult:
             dst.rename(src)
             if not src.is_file() or dst.exists():
                 return ToolResult(ResultStatus.FAILED, f"Could not undo move of {source}.")
+        elif action == "settings":
+            if before is None:
+                return ToolResult(ResultStatus.FAILED, "No saved settings content.")
+            target = Path(source).resolve()
+            if target != ENV_PATH.resolve():
+                return ToolResult(
+                    ResultStatus.FAILED,
+                    "Only the assistant's .env file can be restored.",
+                )
+            target.write_bytes(before)
+            if target.read_bytes() != before:
+                return ToolResult(ResultStatus.FAILED, "Could not restore settings.")
         else:
             return ToolResult(ResultStatus.FAILED, f"Unknown undo action: {action}.")
     except Exception as exc:
@@ -293,7 +305,7 @@ def undo_tools(journal: UndoJournal) -> list[Tool]:
     return [
         Tool(
             name="undo_last",
-            description="Undo the last file change made by 02 in the workspace.",
+            description="Undo the last workspace file or settings change made by 02.",
             parameters={"type": "object", "properties": {}},
             permission=Permission.CONFIRM,
             func=lambda: undo_last(journal),

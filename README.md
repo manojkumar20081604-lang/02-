@@ -2,7 +2,7 @@
 
 A local-first desktop AI assistant for Windows. It chats, remembers facts and conversations, uses approved tools, reads the web, controls a few desktop actions, and can run with a terminal UI, a PySide6 window, a floating pet, or voice.
 
-This follows the 12-phase master plan, with `DEX.txt` as the original build order. The current build covers the core brain, safety work, Phase 4 UI, Phase 6 agent engine, Phase 7 background tasks with time budgets and resume, a workspace undo journal, voice, and plugins.
+This follows the 12-phase master plan, with `DEX.txt` as the original build order. The current build covers the core brain, safety work, Phase 4 UI, Phase 6 agent engine, Phase 7 background tasks with time budgets, resume, natural-language controls, routines, quiet hours, and model-unavailable pause/retry, a workspace undo journal, voice, and plugins.
 
 ## Status
 
@@ -21,20 +21,20 @@ Done:
 - Web search and readable page fetching over plain HTTP
 - Text CLI with Rich
 - PySide6 chat window with confirmation dialogs, live activity panel, memory panel, and Stop button
-- Settings dialog for model, host, owner, timezone, steps, planner, task budget, wake behavior, and OBS host/port
+- Settings dialog for model, host, owner, timezone, steps, planner, task budget, quiet hours, wake behavior, and OBS host/port
 - Planner, executor, observer, and verifier orchestration with retries and cancellation
 - Background task runner with persisted checkpoints, time budgets, manual and automatic resume, and a Tasks dialog
-- Undo journal for workspace file create, write, delete, and move operations
+- Routines for reminders, instructions, and background tasks, with once/daily/weekly/monthly/interval/idle/startup schedules, a Routines dialog, and quiet hours
+- Undo journal for workspace file create, write, delete, and move operations, plus settings changes
 - Floating always-on-top pet orb with drag, hide/show chat, and saved position
 - Voice input with Vosk, energy-based VAD, and the wake word "02"
 - Speech output with pyttsx3, including think-tag and emoji cleanup
 - Plugin loader: drop a `.py` file into `plugins/` to add tools
 - Optional OBS control with confirmations
-- 71 pytest tests passing
+- 90 pytest tests passing
 
 Not built yet:
 
-- Phase 7: routines, quiet hours, settings-change undo
 - Phase 8: deep research and coding agents
 - Phase 9: browser automation and desktop control
 - Phase 10: HUD and avatar states
@@ -98,7 +98,22 @@ Settings writes non-secret options to `.env` and asks for a restart. Secrets suc
 
 Simple requests run as one step. Requests with sequencing words such as "first", "then", or "finally" are planned into up to 10 goals. Each goal runs through the same tool loop and safety contract, the observer records the real output, and the verifier checks the last tool result. A failed step retries up to 3 times with the failure as feedback, then the task stops with a clear failure message. The Stop button cancels between model turns and tools; a tool call already running cannot be interrupted safely.
 
-Background tasks run through the same orchestrator in a worker thread. Use the Background button to start one, and the Tasks button to see status, cancel the running task, resume an interrupted or budget-stopped task, or read its result. Only one background task runs at a time. A checkpoint is saved after the plan and after every step. A task has a time budget (15 minutes by default, `TASK_BUDGET_MINUTES`); when it expires, 02 stops before the next step and saves the work completed so far. A resumed task skips steps already recorded in its checkpoint. Interrupted tasks resume automatically when the UI starts; a task fails after 3 interruptions.
+Background tasks run through the same orchestrator in a worker thread. Use the Background button to start one, and the Tasks button to see status, cancel the running task, resume an interrupted or budget-stopped task, or read its result. Only one background task runs at a time. A checkpoint is saved after the plan and after every step. A task has a time budget (15 minutes by default, `TASK_BUDGET_MINUTES`); when it expires, 02 stops before the next step and saves the work completed so far. A resumed task skips steps already recorded in its checkpoint. Interrupted tasks resume automatically when the UI starts; a task fails after 3 interruptions. If Ollama or the model becomes unavailable, the task pauses and retries every 5 minutes instead of failing; cancel it from the Tasks dialog if needed.
+
+## Routines and quiet hours
+
+Ask 02 to schedule a reminder, instruction, or background task. The `add_routine` tool supports `once`, `daily`, `weekly`, `monthly`, `interval`, `idle`, and `startup` schedules. Examples:
+
+```text
+remind me every day at 09:00 to stretch
+every Friday at 17:00, write a short week summary
+run a background task every 30 minutes to check the workspace
+if I have been idle for 45 minutes, suggest a short break
+```
+
+A single scheduler thread checks due routines while the UI is running. Reminders appear in the chat and Activity panel; instructions and tasks start through the normal background task runner, so their tools still follow the safety contract. `startup` routines fire once per app launch, `once` routines disable after firing, and `idle` routines wait for the configured quiet spell after your last message or background task. Missed routines are skipped after a grace window: 2 hours for reminders, 45 minutes for instructions, and 6 hours for tasks.
+
+Quiet hours default to 23:00-07:00 and can be changed in Settings (`QUIET_HOURS_ENABLED`, `QUIET_HOURS_START`, `QUIET_HOURS_END`). During quiet hours, reminders still appear visually but are not spoken, and instructions/tasks run without chat announcements beyond the Activity panel. Use the Routines button to review or delete scheduled routines.
 
 ## Voice
 
@@ -128,6 +143,11 @@ agent/
   orchestrator.py       plans, executes, retries, cancels, and answers
 tasks/
   runner.py             one background task with checkpoints, budgets, and resume
+routines/
+  schedule.py           once/daily/weekly/monthly/interval/startup scheduling
+  engine.py             one scheduler thread with grace windows and quiet hours
+  quiet_hours.py        quiet-hours window parsing and checks
+  tools.py              add/list/remove routine tools
 undo/
   journal.py            SQLite undo journal for workspace file changes
 brain/
@@ -159,6 +179,7 @@ ui/
   window.py             PySide6 chat, activity, memory dialog, Stop
   settings.py           settings form that updates .env
   tasks.py              background task list, cancel, resume, and result viewer
+  routines.py           scheduled routine list and deletion
   pet.py                floating always-on-top pet orb
 data/                   02.db, screenshots, Vosk model (gitignored)
 workspace/              the only folder file tools can touch (gitignored)
@@ -188,13 +209,13 @@ Web pages, search results, and file contents are wrapped as untrusted data. Inst
 
 | Permission | Tools |
 | --- | --- |
-| SAFE | `get_current_time`, `open_website`, `open_notepad`, `save_note`, `list_notes`, `remember_fact`, `list_memory`, `recall_memory`, `list_workspace_files`, `read_file`, `web_search`, `read_web_page`, `obs_status`, `obs_list_scenes` |
-| CONFIRM | `take_screenshot`, `write_file`, `move_file`, `delete_file`, `undo_last`, `forget_fact`, `obs_switch_scene`, `obs_start_stream`, `obs_stop_stream`, `obs_start_recording`, `obs_stop_recording`, `obs_toggle_mute` |
+| SAFE | `get_current_time`, `open_website`, `open_notepad`, `save_note`, `list_notes`, `remember_fact`, `list_memory`, `recall_memory`, `list_workspace_files`, `read_file`, `web_search`, `read_web_page`, `obs_status`, `obs_list_scenes`, `add_routine`, `list_routines` |
+| CONFIRM | `take_screenshot`, `write_file`, `move_file`, `delete_file`, `undo_last`, `forget_fact`, `remove_routine`, `obs_switch_scene`, `obs_start_stream`, `obs_stop_stream`, `obs_start_recording`, `obs_stop_recording`, `obs_toggle_mute` |
 | BLOCKED | not registered; there is intentionally no shell or arbitrary-code tool |
 
 File tools are jailed to `workspace/`. Attempts to use `..` or absolute paths outside it are rejected.
 
-`write_file`, `move_file`, `delete_file`, and `undo_last` journal workspace changes in `undo_journal`. Undo restores the last pending create, write, delete, or move; files over 1 MB are excluded from undo. Setting changes are not yet journaled.
+`write_file`, `move_file`, `delete_file`, and `undo_last` journal workspace changes in `undo_journal`. Undo restores the last pending create, write, delete, move, or settings change; files over 1 MB are excluded from undo. Settings changes save a copy of the previous `.env`; restart 02 after undoing them.
 
 ## Web tools
 
@@ -224,7 +245,7 @@ Files in `plugins/` are loaded at startup. Each plugin must expose a `tools()` f
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-The suite covers memory and facts, session scoping, note search, task lifecycle, interruption limits and resume, confirmation denial, argument validation, result statuses, tool timeouts, the repeat-call guard, agent event callbacks and cancellation, planner parsing, verifier statuses, orchestrator retries, cancellation and time budgets, background task checkpoints, budgets, resume and cancellation, undo journal create/write/delete/move restoration, env-file updates, the workspace path sandbox, OBS metadata, plugin loading, web HTML/RSS parsing, think-tag filtering, untrusted wrapping, prompt facts, and wake-word extraction.
+The suite covers memory and facts, session scoping, note search, task lifecycle, interruption limits and resume, model-unavailable pause/retry, task status/stop/write-up/amend controls, confirmation denial, argument validation, result statuses, tool timeouts, the repeat-call guard, agent event callbacks and cancellation, planner parsing, verifier statuses, orchestrator retries, cancellation and time budgets, background task checkpoints, budgets, resume and cancellation, routine scheduling including idle resets, quiet-hours windows, routine grace skips, undo journal create/write/delete/move/settings restoration, env-file updates, the workspace path sandbox, OBS metadata, plugin loading, web HTML/RSS parsing, think-tag filtering, untrusted wrapping, prompt facts, and wake-word extraction.
 
 ## Environment limits
 
@@ -239,9 +260,8 @@ The working substitutes are Vosk for speech recognition and plain HTTP for web r
 
 Following the master plan:
 
-1. Initialize Git and make a checkpoint before the next phase.
-2. Finish Phase 7: routines, quiet hours, and settings-change undo.
-3. Later: ChromaDB semantic memory, HUD, packaging.
+1. Start Phase 8: deep research and coding agents.
+2. Later: ChromaDB semantic memory, HUD, packaging.
 
 ## Safety notes
 

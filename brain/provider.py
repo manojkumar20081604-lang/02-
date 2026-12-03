@@ -1,8 +1,42 @@
 from typing import Any, Protocol
 
-from ollama import Client
+import httpx
+from ollama import Client, RequestError, ResponseError
 
 from config import settings
+
+
+class ModelUnavailableError(RuntimeError):
+    pass
+
+
+def _model_unavailable(exc: Exception) -> bool:
+    if isinstance(
+        exc,
+        (
+            ConnectionError,
+            TimeoutError,
+            httpx.ConnectError,
+            httpx.TimeoutException,
+            RequestError,
+        ),
+    ):
+        return True
+    if isinstance(exc, ResponseError):
+        status = getattr(exc, "status_code", None)
+        return status in {None, 404, 500, 502, 503, 504}
+    text = str(exc).lower()
+    return any(
+        marker in text
+        for marker in (
+            "connection refused",
+            "connect error",
+            "timed out",
+            "timeout",
+            "could not connect",
+            "model not found",
+        )
+    )
 
 
 class Provider(Protocol):
@@ -43,10 +77,13 @@ class OllamaProvider:
                 options=options,
             )
         except Exception as exc:
-            raise RuntimeError(
+            message = (
                 f"Could not reach Ollama or model '{self.model}'. "
                 f"Make sure Ollama is running and the model is pulled. ({exc})"
-            ) from exc
+            )
+            if _model_unavailable(exc):
+                raise ModelUnavailableError(message) from exc
+            raise RuntimeError(message) from exc
 
     def health(self) -> tuple[bool, list[str]]:
         try:

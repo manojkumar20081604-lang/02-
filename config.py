@@ -69,6 +69,9 @@ class Settings:
     max_plan_steps: int = int(os.getenv("MAX_PLAN_STEPS", "10"))
     max_step_attempts: int = int(os.getenv("MAX_STEP_ATTEMPTS", "3"))
     task_budget_minutes: int = int(os.getenv("TASK_BUDGET_MINUTES", "15"))
+    quiet_hours_enabled: bool = _env_bool("QUIET_HOURS_ENABLED", True)
+    quiet_hours_start: str = os.getenv("QUIET_HOURS_START", "23:00")
+    quiet_hours_end: str = os.getenv("QUIET_HOURS_END", "07:00")
     wake_word: str = os.getenv("WAKE_WORD", "02")
     wake_required: bool = _env_bool("WAKE_REQUIRED", True)
     vosk_model_dir: Path = _env_path(

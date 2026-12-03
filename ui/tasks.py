@@ -45,9 +45,10 @@ class TasksDialog(QDialog):
 
         note = QLabel(
             "One background task runs at a time. Tasks left running after a "
-            "crash are marked interrupted on the next start; interrupted or "
-            "budget-stopped tasks can be resumed. A task fails after 3 "
-            "interruptions."
+            "crash are marked interrupted on the next start; interrupted, "
+            "paused, or budget-stopped tasks can be resumed. A task fails "
+            "after 3 interruptions. If the model is unavailable, the task "
+            "pauses and retries every 5 minutes."
         )
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -131,11 +132,11 @@ class TasksDialog(QDialog):
         task = self._selected_task()
         if task is None:
             return
-        if task["status"] not in {"interrupted", "budget"}:
+        if task["status"] not in {"interrupted", "budget", "paused"}:
             QMessageBox.information(
                 self,
                 "Tasks",
-                "Only interrupted or budget-stopped tasks can be resumed.",
+                "Only interrupted, paused, or budget-stopped tasks can be resumed.",
             )
             return
         try:

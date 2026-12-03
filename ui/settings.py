@@ -12,6 +12,8 @@ from PySide6.QtWidgets import (
 )
 
 from config import ENV_PATH, settings, update_env_file
+from routines.quiet_hours import parse_hhmm
+from undo.journal import UndoJournal
 
 
 def _path_label(value: str) -> QLabel:
@@ -58,6 +60,13 @@ class SettingsDialog(QDialog):
         self.task_budget_minutes.setRange(1, 120)
         self.task_budget_minutes.setValue(settings.task_budget_minutes)
         form.addRow("Background task budget (min)", self.task_budget_minutes)
+        self.quiet_hours_enabled = QCheckBox("Enable quiet hours")
+        self.quiet_hours_enabled.setChecked(settings.quiet_hours_enabled)
+        form.addRow("Quiet hours", self.quiet_hours_enabled)
+        self.quiet_hours_start = QLineEdit(settings.quiet_hours_start)
+        form.addRow("Quiet hours start (HH:MM)", self.quiet_hours_start)
+        self.quiet_hours_end = QLineEdit(settings.quiet_hours_end)
+        form.addRow("Quiet hours end (HH:MM)", self.quiet_hours_end)
         self.wake_word = QLineEdit(settings.wake_word)
         form.addRow("Wake word", self.wake_word)
         self.wake_required = QCheckBox("Require the wake word")
@@ -98,6 +107,8 @@ class SettingsDialog(QDialog):
         timezone = self.timezone.text().strip()
         wake_word = self.wake_word.text().strip()
         obs_host = self.obs_host.text().strip()
+        quiet_start = self.quiet_hours_start.text().strip()
+        quiet_end = self.quiet_hours_end.text().strip()
 
         if not all((model, host, owner, timezone, wake_word, obs_host)):
             QMessageBox.warning(
@@ -106,7 +117,18 @@ class SettingsDialog(QDialog):
                 "Model, host, owner, timezone, wake word, and OBS host cannot be empty.",
             )
             return
+        try:
+            parse_hhmm(quiet_start)
+            parse_hhmm(quiet_end)
+        except ValueError:
+            QMessageBox.warning(
+                self,
+                "Settings",
+                "Quiet hours must use HH:MM in 24-hour time.",
+            )
+            return
 
+        before = ENV_PATH.read_bytes() if ENV_PATH.exists() else None
         update_env_file(
             ENV_PATH,
             {
@@ -119,12 +141,26 @@ class SettingsDialog(QDialog):
                 "MAX_PLAN_STEPS": str(self.max_plan_steps.value()),
                 "MAX_STEP_ATTEMPTS": str(self.max_step_attempts.value()),
                 "TASK_BUDGET_MINUTES": str(self.task_budget_minutes.value()),
+                "QUIET_HOURS_ENABLED": (
+                    "true" if self.quiet_hours_enabled.isChecked() else "false"
+                ),
+                "QUIET_HOURS_START": quiet_start,
+                "QUIET_HOURS_END": quiet_end,
                 "WAKE_WORD": wake_word,
                 "WAKE_REQUIRED": "true" if self.wake_required.isChecked() else "false",
                 "OBS_HOST": obs_host,
                 "OBS_PORT": str(self.obs_port.value()),
             },
         )
+        after = ENV_PATH.read_bytes()
+        if after != before:
+            journal = UndoJournal(settings.db_path)
+            journal.init()
+            journal.record(
+                "settings",
+                str(ENV_PATH),
+                before=before if before is not None else b"",
+            )
         QMessageBox.information(
             self,
             "Settings",

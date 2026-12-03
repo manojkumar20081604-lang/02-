@@ -19,6 +19,7 @@ from tools.registry import ToolRegistry
 from tools.system import system_tools
 from tools.web import web_tools
 from undo.journal import UndoJournal
+from routines.tools import routine_tools
 
 console = Console()
 
@@ -48,6 +49,7 @@ def build_agent(confirmer=cli_confirm) -> tuple[Orchestrator, Memory]:
             *undo_tools(journal),
             *web_tools(),
             *obs_tools(),
+            *routine_tools(memory),
         ],
         confirmer=confirmer,
         log_action=memory.log_action,
