@@ -335,6 +335,38 @@ Files in `plugins/` are loaded at startup. Each plugin must expose a `tools()` f
 
 The suite covers memory and facts, session scoping, note search, task lifecycle, interruption limits and resume, model-unavailable pause/retry, task status/stop/write-up/amend controls, confirmation denial, argument validation, result statuses, tool timeouts, sensitive-argument redaction, the repeat-call guard, agent event callbacks and cancellation, planner parsing, verifier statuses, orchestrator retries, cancellation and time budgets, background task checkpoints, budgets, resume and cancellation, routine scheduling including idle resets, quiet-hours windows, routine grace skips, agent-file parsing and background-tool restrictions, SSRF address checks, research planning/reporting, quote verification, hallucinated-quote omission, search-snippet exclusion, saved-page evidence, research task integration, Git checkpoints, coding proposal/approval gating, protected paths, syntax validation, and a real pytest run in a temporary workspace, approved-site browser policy including subdomains and redirects, sensitive form-field refusal, hidden confirmation values, desktop self-protection, app focus/close behavior, volume and brightness level/change/ask semantics, GPU metric parsing, hotkey parsing, hex theme validation, clipboard prompts, undo journal create/write/delete/move/settings restoration, env-file updates, the workspace path sandbox, OBS metadata, plugin loading, web HTML/RSS parsing, think-tag filtering, untrusted wrapping, prompt facts, and wake-word extraction.
 
+## Packaging and release
+
+Build the release executable with PyInstaller:
+
+```bash
+pip install -r requirements-dev.txt
+python tools\make_icon.py
+python -m PyInstaller --noconfirm --clean --distpath dist\02 --workpath build\02 02.spec
+```
+
+Or use `build_release.ps1` (it runs tests, installs PyInstaller if missing, generates the icon, and builds):
+
+```powershell
+.\build_release.ps1
+```
+
+Output is in `dist\02/`, with `dist\02\02.exe` as the entrypoint. Models and voice files are not bundled; settings, database, logs, and plugins are stored in the user data directory (`%LOCALAPPDATA%\02` when frozen, otherwise `./data`).
+
+Packaging files:
+- `02.spec` — PyInstaller spec with version info and optional icon
+- `resources/02-version.txt` — version resources
+- `tools\make_icon.py` — generates `assets\02.ico` (gitignored)
+- `build_release.ps1` — build script
+- `installer\02.iss` — Inno Setup script (compile with `iscc` if available)
+
+Recovery:
+- Interrupted background tasks are marked interrupted on startup and resume automatically when 02 starts, including after a crash or unexpected close.
+- Settings auto-start can register `02.exe --ui` in the Windows Run key so 02 starts with Windows.
+- The global emergency-stop hotkey (`EMERGENCY_STOP_HOTKEY`, default `Ctrl+Alt+E`) stops the current agent run.
+
+Sign the binaries only if you share 02 with others. On managed machines, Device Guard or AppLocker may block the unsigned executable until it is signed or allowed.
+
 ## Environment limits
 
 Windows Application Control blocks several downloaded DLLs on this machine:
@@ -348,8 +380,7 @@ The working substitutes are Vosk for speech recognition, plain HTTP for web read
 
 Following the master plan:
 
-1. Start Phase 12: packaging, installer, and startup option.
-2. Later: optional phone dashboard and ChromaDB semantic memory if recall quality becomes poor.
+1. Later: optional phone dashboard and ChromaDB semantic memory if recall quality becomes poor.
 
 ## Safety notes
 

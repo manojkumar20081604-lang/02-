@@ -4,6 +4,8 @@ import os
 import sys
 from pathlib import Path
 
+from config import is_frozen
+
 try:
     import winreg
 except ImportError:  # pragma: no cover - non-Windows platforms
@@ -15,6 +17,8 @@ VALUE_NAME = "02"
 
 def _command() -> str:
     exe = sys.executable
+    if is_frozen():
+        return f'"{exe}" --ui'
     main = str(Path(__file__).resolve().parent.parent / "main.py")
     return f'"{exe}" "{main}" --ui'
 

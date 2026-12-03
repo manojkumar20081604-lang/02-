@@ -8,3 +8,9 @@ workspace/
 *.log
 web/node_modules/
 web/dist/
+
+build/
+dist/
+*.exe
+assets/02.ico
+installer/output/

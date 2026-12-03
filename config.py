@@ -1,11 +1,31 @@
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent
-ENV_PATH = ROOT / ".env"
+
+
+def is_frozen() -> bool:
+    return getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS")
+
+
+def app_root() -> Path:
+    if is_frozen():
+        return Path(sys.executable).resolve().parent
+    return ROOT
+
+
+def user_data_dir() -> Path:
+    if is_frozen():
+        base = Path(os.environ.get("LOCALAPPDATA", str(Path.home().resolve())))
+        return base / "02"
+    return app_root() / "data"
+
+
+ENV_PATH = (user_data_dir() / ".env") if is_frozen() else (ROOT / ".env")
 load_dotenv(ENV_PATH)
 
 
@@ -52,6 +72,9 @@ def _env_color(name: str, default: str) -> str:
     return raw if valid_hex_color(raw) else default
 
 
+_data_default = user_data_dir() if is_frozen() else ROOT / "data"
+_workspace_default = user_data_dir() if is_frozen() else ROOT / "workspace"
+
 def update_env_file(path: Path, updates: dict[str, str]) -> None:
     lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
     pending = dict(updates)
@@ -82,12 +105,12 @@ class Settings:
     ollama_host: str = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
     owner_name: str = os.getenv("OWNER_NAME", "Lord Aizen")
     timezone: str = os.getenv("TIMEZONE", "Asia/Kolkata")
-    data_dir: Path = _env_path("DATA_DIR", ROOT / "data")
-    workspace_dir: Path = _env_path("WORKSPACE_DIR", ROOT / "workspace")
-    plugins_dir: Path = _env_path("PLUGINS_DIR", ROOT / "plugins")
-    agents_dir: Path = _env_path("AGENTS_DIR", ROOT / "agents")
-    coding_dir: Path = _env_path("CODING_DIR", ROOT / "workspace")
-    research_dir: Path = _env_path("RESEARCH_DIR", ROOT / "data" / "research")
+    data_dir: Path = _env_path("DATA_DIR", _data_default)
+    workspace_dir: Path = _env_path("WORKSPACE_DIR", _workspace_default)
+    plugins_dir: Path = _env_path("PLUGINS_DIR", app_root() / "plugins")
+    agents_dir: Path = _env_path("AGENTS_DIR", app_root() / "agents")
+    coding_dir: Path = _env_path("CODING_DIR", _workspace_default)
+    research_dir: Path = _env_path("RESEARCH_DIR", _data_default / "research")
     browser_allowed_sites: tuple[str, ...] = _env_list("BROWSER_ALLOWED_SITES")
     browser_headless: bool = _env_bool("BROWSER_HEADLESS", True)
     browser_path: str = os.getenv("BROWSER_PATH", "").strip()
@@ -109,7 +132,7 @@ class Settings:
     wake_required: bool = _env_bool("WAKE_REQUIRED", True)
     vosk_model_dir: Path = _env_path(
         "VOSK_MODEL_DIR",
-        ROOT / "data" / "models" / "vosk-model-small-en-us-0.15",
+        _data_default / "models" / "vosk-model-small-en-us-0.15",
     )
     mic_device: int | None = _env_optional_int("MIC_DEVICE")
     obs_host: str = os.getenv("OBS_HOST", "127.0.0.1")

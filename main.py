@@ -151,6 +151,37 @@ def run_cli(agent: Orchestrator, session: str, voice: bool) -> None:
                 console.print(f"[red]Speech failed:[/red] {exc}")
 
 
+def setup_logging() -> None:
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    log_file = settings.data_dir / "02.log"
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    if not any(
+        isinstance(h, logging.FileHandler) and getattr(h, "baseFilename", "") == str(log_file)
+        for h in root.handlers
+    ):
+        file_handler = logging.FileHandler(log_file, encoding="utf-8")
+        file_handler.setFormatter(fmt)
+        root.addHandler(file_handler)
+    if not any(
+        isinstance(h, logging.StreamHandler) and getattr(h, "stream", None) is sys.stdout
+        for h in root.handlers
+    ):
+        stream_handler = logging.StreamHandler(sys.stdout)
+        stream_handler.setFormatter(fmt)
+        root.addHandler(stream_handler)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+    def handle_exception(exc_type, exc_value, exc_tb):
+        logging.getLogger(__name__).exception(
+            "Uncaught exception", exc_info=(exc_type, exc_value, exc_tb)
+        )
+        sys.__excepthook__(exc_type, exc_value, exc_tb)
+
+    sys.excepthook = handle_exception
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=f"{settings.assistant_name} local desktop assistant"
@@ -163,9 +194,7 @@ def main() -> None:
     parser.add_argument("--clear", action="store_true", help="clear session history first")
     args = parser.parse_args()
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-
+    setup_logging()
     online, models = llm.health()
     if not online:
         console.print(f"[red]Ollama offline:[/red] {models[0] if models else 'unknown error'}")
