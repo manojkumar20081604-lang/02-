@@ -115,6 +115,18 @@ class SettingsDialog(QDialog):
         form.addRow("Data folder", _path_label(str(settings.data_dir)))
         form.addRow("Workspace folder", _path_label(str(settings.workspace_dir)))
         form.addRow("Voice model", _path_label(str(settings.vosk_model_dir)))
+        self.kokoro_enabled = QCheckBox("Enable Kokoro TTS")
+        self.kokoro_enabled.setChecked(settings.kokoro_enabled)
+        form.addRow("Kokoro TTS", self.kokoro_enabled)
+        self.kokoro_voice = QLineEdit(settings.kokoro_voice)
+        form.addRow("Kokoro voice", self.kokoro_voice)
+        self.kokoro_lang = QLineEdit(settings.kokoro_lang_code)
+        form.addRow("Kokoro language code", self.kokoro_lang)
+        self.kokoro_speed = QLineEdit(settings.kokoro_speed)
+        form.addRow("Kokoro speed", self.kokoro_speed)
+        self.omnivoice_enabled = QCheckBox("Enable OmniVoice TTS")
+        self.omnivoice_enabled.setChecked(settings.omnivoice_enabled)
+        form.addRow("OmniVoice TTS", self.omnivoice_enabled)
 
         layout.addLayout(form)
 
@@ -153,6 +165,11 @@ class SettingsDialog(QDialog):
         phone_dashboard_port = self.phone_dashboard_port.value()
         theme_color = self.theme_color.text().strip()
         hud_hotkey = self.hud_hotkey.text().strip()
+        kokoro_enabled = self.kokoro_enabled.isChecked()
+        kokoro_voice = self.kokoro_voice.text().strip()
+        kokoro_lang = self.kokoro_lang.text().strip()
+        kokoro_speed = self.kokoro_speed.text().strip()
+        omnivoice_enabled = self.omnivoice_enabled.isChecked()
 
         if not all((model, host, owner, timezone, wake_word, obs_host)):
             QMessageBox.warning(
@@ -221,6 +238,11 @@ class SettingsDialog(QDialog):
                     "true" if self.reduce_motion.isChecked() else "false"
                 ),
                 "HUD_HOTKEY": hud_hotkey,
+                "KOKORO_ENABLED": "true" if kokoro_enabled else "false",
+                "KOKORO_VOICE": kokoro_voice,
+                "KOKORO_LANG_CODE": kokoro_lang,
+                "KOKORO_SPEED": kokoro_speed,
+                "OMNIVOICE_ENABLED": "true" if omnivoice_enabled else "false",
             },
         )
         try:

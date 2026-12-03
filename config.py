@@ -162,6 +162,10 @@ class Settings:
     omnivoice_ref_text: str = os.getenv("OMNIVOICE_REF_TEXT", "").strip()
     omnivoice_device: str = os.getenv("OMNIVOICE_DEVICE", "cpu").strip() or "cpu"
     omnivoice_dtype: str = os.getenv("OMNIVOICE_DTYPE", "float32").strip() or "float32"
+    kokoro_enabled: bool = _env_bool("KOKORO_ENABLED", True)
+    kokoro_voice: str = os.getenv("KOKORO_VOICE", "af_heart").strip() or "af_heart"
+    kokoro_lang_code: str = os.getenv("KOKORO_LANG_CODE", "a").strip() or "a"
+    kokoro_speed: float = float(os.getenv("KOKORO_SPEED", "1.0").strip() or "1.0")
 
     @property
     def db_path(self) -> Path:

@@ -39,7 +39,7 @@ Done:
 - Global show/hide hotkey (`HUD_HOTKEY`, default `Ctrl+Alt+H`), hex accent theme, and reduced-motion option
 - Clipboard helper that can translate, summarise, explain, or fix copied text
 - Voice input with Vosk, energy-based VAD, and the wake word "02"
-- Speech output with OmniVoice (zero-shot TTS, 600+ languages, voice cloning), with pyttsx3 fallback
+- Speech output with Kokoro-82M (82M parameter zero-shot TTS), OmniVoice (voice cloning), with pyttsx3 fallback
 - Plugin loader: drop a `.py` file into `plugins/` to add tools
 - Optional OBS control with confirmations
 - Windows auto-start via `AUTO_START` (toggle in Settings)
@@ -326,11 +326,24 @@ OBS_PASSWORD=your-password
 
 If OBS is not running, the OBS tools return a clear connection error instead of crashing. Starting or stopping a stream always requires confirmation.
 
-## OmniVoice (Speech Output)
+## Speech Output (OmniVoice + Kokoro)
 
-Speech output uses OmniVoice, a zero-shot TTS model supporting 600+ languages with voice cloning. Set these in `.env`:
+Speech output uses a chain of TTS engines with automatic fallback:
+
+1. **Kokoro-82M** (default, tried first) — 82M parameter zero-shot TTS, extremely lightweight, runs on CPU, no voice cloning needed
+2. **OmniVoice** — zero-shot TTS with voice cloning, 600+ languages, larger model
+3. **pyttsx3** — system TTS fallback
+
+Set these in `.env`:
 
 ```text
+# Kokoro (primary, lightweight)
+KOKORO_ENABLED=true
+KOKORO_VOICE=af_heart
+KOKORO_LANG_CODE=a
+KOKORO_SPEED=1.0
+
+# OmniVoice (fallback, with voice cloning)
 OMNIVOICE_ENABLED=true
 OMNIVOICE_REF_AUDIO=
 OMNIVOICE_REF_TEXT=
@@ -338,18 +351,32 @@ OMNIVOICE_DEVICE=cpu
 OMNIVOICE_DTYPE=float32
 ```
 
-- `OMNIVOICE_ENABLED=true` — enable OmniVoice (falls back to pyttsx3 if unavailable)
+### Kokoro options
+
+- `KOKORO_ENABLED=true` — enable Kokoro-82M (falls back to OmniVoice if unavailable)
+- `KOKORO_VOICE=af_heart` — voice name (e.g., `af_heart`, `af_bella`, `af_sarah`, `am_adam`, `am_michael`, `bf_emma`, `bf_isabella`, `bm_george`, `bm_lewis`)
+- `KOKORO_LANG_CODE=a` — language code (`a`=American English, `b`=British English, `e`=Spanish, `f`=French, `h`=Hindi, `i`=Italian, `j`=Japanese, `p`=Portuguese, `z`=Mandarin)
+- `KOKORO_SPEED=1.0` — speaking speed (0.5 = slow, 2.0 = fast)
+
+Kokoro requires PyTorch. Install it separately based on your hardware:
+- NVIDIA GPU: `pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128`
+- Apple Silicon: `pip install torch torchaudio`
+- CPU only: `pip install torch torchaudio`
+
+Kokoro also needs `espeak-ng` for non-English languages:
+- Windows: `choco install espeak-ng` or download from https://espeak.github.io/
+- Linux: `sudo apt-get install espeak-ng`
+- macOS: `brew install espeak-ng`
+
+### OmniVoice options
+
+- `OMNIVOICE_ENABLED=true` — enable OmniVoice (falls back to Kokoro if unavailable)
 - `OMNIVOICE_REF_AUDIO` — path to a reference audio file for voice cloning (optional)
 - `OMNIVOICE_REF_TEXT` — transcription of the reference audio (optional)
 - `OMNIVOICE_DEVICE` — `cpu`, `cuda`, or `mps` (default: `cpu`)
 - `OMNIVOICE_DTYPE` — `float32`, `float16`, or `bfloat16` (default: `float32`)
 
-OmniVoice requires PyTorch. Install it separately based on your hardware:
-- NVIDIA GPU: `pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128`
-- Apple Silicon: `pip install torch torchaudio`
-- CPU only: `pip install torch torchaudio`
-
-If OmniVoice is not available, 02 falls back to pyttsx3.
+If neither Kokoro nor OmniVoice is available, 02 falls back to pyttsx3.
 
 ## Plugins
 

@@ -31,6 +31,7 @@ a = Analysis(
         "voice.listen",
         "voice.speak",
         "omnivoice",
+        "kokoro",
         "torch",
         "torchaudio",
         "browser.controller",
