@@ -27,7 +27,7 @@ class SettingsDialog(QDialog):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle(f"{settings.assistant_name} settings")
-        self.resize(560, 520)
+        self.resize(620, 640)
 
         layout = QVBoxLayout(self)
         form = QFormLayout()
@@ -78,6 +78,15 @@ class SettingsDialog(QDialog):
         self.obs_port.setRange(1, 65535)
         self.obs_port.setValue(settings.obs_port)
         form.addRow("OBS port", self.obs_port)
+        self.browser_allowed_sites = QLineEdit(
+            ", ".join(settings.browser_allowed_sites)
+        )
+        form.addRow("Approved browser sites", self.browser_allowed_sites)
+        self.browser_headless = QCheckBox("Run approved-site browser headless")
+        self.browser_headless.setChecked(settings.browser_headless)
+        form.addRow("Browser mode", self.browser_headless)
+        self.browser_path = QLineEdit(settings.browser_path)
+        form.addRow("Browser path (optional)", self.browser_path)
 
         form.addRow("Data folder", _path_label(str(settings.data_dir)))
         form.addRow("Workspace folder", _path_label(str(settings.workspace_dir)))
@@ -87,7 +96,9 @@ class SettingsDialog(QDialog):
 
         note = QLabel(
             "Changes are written to .env and apply after restart. "
-            "OBS password is not shown or changed here; edit .env directly for secrets."
+            "Approved browser sites accept comma-separated domains and their "
+            "subdomains. OBS password is not shown or changed here; edit .env "
+            "directly for secrets."
         )
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -109,6 +120,8 @@ class SettingsDialog(QDialog):
         obs_host = self.obs_host.text().strip()
         quiet_start = self.quiet_hours_start.text().strip()
         quiet_end = self.quiet_hours_end.text().strip()
+        browser_allowed_sites = self.browser_allowed_sites.text().strip()
+        browser_path = self.browser_path.text().strip()
 
         if not all((model, host, owner, timezone, wake_word, obs_host)):
             QMessageBox.warning(
@@ -150,6 +163,11 @@ class SettingsDialog(QDialog):
                 "WAKE_REQUIRED": "true" if self.wake_required.isChecked() else "false",
                 "OBS_HOST": obs_host,
                 "OBS_PORT": str(self.obs_port.value()),
+                "BROWSER_ALLOWED_SITES": browser_allowed_sites,
+                "BROWSER_HEADLESS": (
+                    "true" if self.browser_headless.isChecked() else "false"
+                ),
+                "BROWSER_PATH": browser_path,
             },
         )
         after = ENV_PATH.read_bytes()

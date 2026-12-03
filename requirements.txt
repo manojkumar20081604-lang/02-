@@ -5,3 +5,7 @@ tzdata>=2024.1
 pyautogui>=0.9.54
 obsws-python>=1.7.0
 httpx>=0.27.0
+psutil>=5.9.0
+pycaw>=20240210
+pywin32>=306
+websocket-client>=1.8.0

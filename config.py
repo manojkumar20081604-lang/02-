@@ -31,6 +31,15 @@ def _env_path(name: str, default: Path) -> Path:
     return path
 
 
+def _env_list(name: str) -> tuple[str, ...]:
+    raw = os.getenv(name, "")
+    return tuple(
+        part.strip().lower().lstrip(".")
+        for part in raw.split(",")
+        if part.strip()
+    )
+
+
 def update_env_file(path: Path, updates: dict[str, str]) -> None:
     lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
     pending = dict(updates)
@@ -67,6 +76,9 @@ class Settings:
     agents_dir: Path = _env_path("AGENTS_DIR", ROOT / "agents")
     coding_dir: Path = _env_path("CODING_DIR", ROOT / "workspace")
     research_dir: Path = _env_path("RESEARCH_DIR", ROOT / "data" / "research")
+    browser_allowed_sites: tuple[str, ...] = _env_list("BROWSER_ALLOWED_SITES")
+    browser_headless: bool = _env_bool("BROWSER_HEADLESS", True)
+    browser_path: str = os.getenv("BROWSER_PATH", "").strip()
     max_steps: int = int(os.getenv("MAX_STEPS", "8"))
     planner_enabled: bool = _env_bool("PLANNER_ENABLED", True)
     max_plan_steps: int = int(os.getenv("MAX_PLAN_STEPS", "10"))

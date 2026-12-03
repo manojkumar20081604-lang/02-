@@ -14,7 +14,9 @@ from coding.agent import CodingService
 from coding.tools import coding_tools
 from config import settings
 from tools.browser import browser_tools
+from tools.desktop import desktop_tools
 from tools.files import file_tools, undo_tools
+from tools.media import media_tools
 from tools.notes import note_tools
 from tools.obs import obs_tools
 from tools.plugins import load_plugins
@@ -57,6 +59,8 @@ def build_agent(confirmer=cli_confirm) -> tuple[Orchestrator, Memory]:
         tools=[
             *system_tools(),
             *browser_tools(),
+            *desktop_tools(),
+            *media_tools(),
             *note_tools(memory),
             *file_tools(journal),
             *undo_tools(journal),

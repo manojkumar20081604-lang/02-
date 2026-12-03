@@ -1,10 +1,9 @@
 import platform
-import subprocess
-import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from config import settings
+from tools.desktop import DesktopController
 from tools.registry import Permission, ResultStatus, Tool, ToolResult
 
 
@@ -19,16 +18,7 @@ def get_current_time() -> str:
 def open_notepad() -> ToolResult:
     if platform.system() != "Windows":
         raise RuntimeError("open_notepad is only supported on Windows")
-    subprocess.Popen(["notepad.exe"])
-    time.sleep(0.6)
-    output = subprocess.run(
-        ["tasklist", "/FI", "IMAGENAME eq notepad.exe"],
-        capture_output=True,
-        text=True,
-    ).stdout.lower()
-    if "notepad.exe" in output:
-        return ToolResult(ResultStatus.DONE, "Notepad is running.")
-    return ToolResult(ResultStatus.STARTED, "Asked Windows to open Notepad; not confirmed.")
+    return DesktopController().open_app("notepad")
 
 
 def take_screenshot() -> ToolResult:

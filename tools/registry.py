@@ -44,6 +44,7 @@ class Tool:
     short_description: str = ""
     timeout: float = 30.0
     confirmation: Callable[[dict[str, Any]], str] | None = None
+    redact_arguments: tuple[str, ...] = ()
 
     def definition(self, short: bool = False) -> dict[str, Any]:
         description = self.description
@@ -143,6 +144,18 @@ class ToolRegistry:
         self.tools.append(tool)
         self._by_name[tool.name] = tool
 
+    def safe_arguments(self, name: str, arguments: Any) -> Any:
+        if not isinstance(arguments, dict):
+            return {}
+        tool = self._by_name.get(name)
+        if tool is None or not tool.redact_arguments:
+            return arguments
+        safe = dict(arguments)
+        for key in tool.redact_arguments:
+            if key in safe:
+                safe[key] = "[redacted]"
+        return safe
+
     def definitions(
         self,
         short: bool = False,
@@ -182,13 +195,13 @@ class ToolRegistry:
 
         if tool.permission == Permission.BLOCKED:
             result = ToolResult(ResultStatus.FAILED, f"Blocked tool: {name}")
-            self._log(session, name, arguments, str(result), result.status.value)
+            self._log(session, name, arguments, str(result), result.status.value, tool)
             return result
 
         error = validate_arguments(tool, arguments)
         if error is not None:
             result = ToolResult(ResultStatus.FAILED, f"Invalid arguments for {name}: {error}")
-            self._log(session, name, arguments, str(result), result.status.value)
+            self._log(session, name, arguments, str(result), result.status.value, tool)
             return result
 
         if tool.permission == Permission.CONFIRM:
@@ -206,6 +219,7 @@ class ToolRegistry:
                         arguments,
                         str(result),
                         result.status.value,
+                        tool,
                     )
                     return result
             else:
@@ -219,7 +233,7 @@ class ToolRegistry:
                     ResultStatus.FAILED,
                     "Cancelled by user. Do not retry unless the user asks.",
                 )
-                self._log(session, name, arguments, str(result), result.status.value)
+                self._log(session, name, arguments, str(result), result.status.value, tool)
                 return result
 
         raw = self._run(tool, arguments)
@@ -228,7 +242,7 @@ class ToolRegistry:
         else:
             result = ToolResult(ResultStatus.DONE, str(raw))
 
-        self._log(session, name, arguments, str(result), result.status.value)
+        self._log(session, name, arguments, str(result), result.status.value, tool)
         logger.info("tool=%s status=%s", name, result.status.value)
         return result
 
@@ -260,12 +274,17 @@ class ToolRegistry:
         arguments: Any,
         result: str,
         status: str,
+        tool: Tool | None = None,
     ) -> None:
         if self.log_action is not None:
             self.log_action(
                 session=session,
                 tool=name,
-                arguments=arguments if isinstance(arguments, dict) else {},
+                arguments=(
+                    self.safe_arguments(tool.name, arguments)
+                    if tool is not None
+                    else (arguments if isinstance(arguments, dict) else {})
+                ),
                 result=result,
                 status=status,
             )

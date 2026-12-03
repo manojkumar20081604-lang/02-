@@ -97,7 +97,13 @@ class Agent:
                         arguments = {}
 
                 signature = (name, json.dumps(arguments, sort_keys=True, default=str))
-                emit({"type": "tool_start", "name": name, "arguments": arguments})
+                emit(
+                    {
+                        "type": "tool_start",
+                        "name": name,
+                        "arguments": self.registry.safe_arguments(name, arguments),
+                    }
+                )
                 if signature == last_signature and last_result is not None:
                     result = last_result
                     status = last_status or "done"

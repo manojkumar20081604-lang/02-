@@ -1,4 +1,5 @@
 import json
+import contextlib
 import os
 import subprocess
 import sys
@@ -20,6 +21,8 @@ from agent.orchestrator import Orchestrator
 from agent.planner import Planner
 from agent.verifier import verify
 from agents.loader import list_agents, load_agent
+from browser.controller import PageSnapshot
+from browser.service import BrowserService
 from coding.agent import CodingService
 from coding.repo import GitRepo, resolve_relative
 from coding.tools import coding_tools
@@ -35,10 +38,17 @@ from routines.tools import routine_tools
 from tasks.runner import TaskRunner
 from tasks.tools import task_tools
 from security.untrusted import wrap_untrusted
+from tools.desktop import (
+    DesktopController,
+    ProcessInfo,
+    WindowInfo,
+    self_check_reasons,
+)
 from tools.files import _resolve, file_tools, undo_tools
 from tools.notes import note_tools
 from tools.obs import obs_status, obs_tools
 from tools.plugins import load_plugins
+from tools import media
 from tools.registry import (
     Permission,
     ResultStatus,
@@ -315,6 +325,25 @@ class RegistryTests(unittest.TestCase):
         registry = ToolRegistry(tools=[tool])
 
         self.assertIn("timed out", registry.execute("slow", {}))
+
+    def test_sensitive_arguments_are_redacted_from_logs(self):
+        calls = []
+        logged = []
+        tool = self.make_tool(Permission.SAFE, calls)
+        tool.redact_arguments = ("value",)
+        registry = ToolRegistry(
+            tools=[tool],
+            log_action=lambda **kwargs: logged.append(kwargs),
+        )
+
+        registry.execute("demo", {"value": "super-secret"})
+
+        self.assertEqual(calls, ["super-secret"])
+        self.assertEqual(logged[0]["arguments"]["value"], "[redacted]")
+        self.assertEqual(
+            registry.safe_arguments("demo", {"value": "super-secret"})["value"],
+            "[redacted]",
+        )
 
 
 class EnvFileTests(unittest.TestCase):
@@ -2032,6 +2061,270 @@ class CodingTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             broken.propose("break syntax", ".")
+
+
+class DesktopTests(unittest.TestCase):
+    def test_self_checks_cover_tree_entrypoint_and_executable(self):
+        project_root = Path(__file__).resolve().parent.parent
+        reasons = self_check_reasons(
+            ProcessInfo(
+                os.getpid(),
+                "python.exe",
+                sys.executable,
+                (str(project_root / "main.py"),),
+            ),
+            own_pid=os.getpid(),
+            own_exe=sys.executable,
+            ancestor_pids=set(),
+        )
+        self.assertIn("same process tree", reasons)
+        self.assertIn("02 entrypoint", reasons)
+        self.assertIn("own executable file", reasons)
+
+    def test_close_app_refuses_02_itself(self):
+        controller = DesktopController(
+            processes=lambda: [
+                ProcessInfo(os.getpid(), "python.exe", sys.executable)
+            ],
+            windows=lambda: [],
+        )
+
+        with self.assertRaises(ValueError):
+            controller.close_app("python")
+
+    def test_open_existing_app_focuses_instead_of_launching(self):
+        launches = []
+        focused = []
+
+        controller = DesktopController(
+            processes=lambda: [
+                ProcessInfo(1234, "notepad.exe", "C:/Windows/notepad.exe")
+            ],
+            windows=lambda: [WindowInfo(99, 1234, "Untitled - Notepad")],
+            focus=lambda hwnd: focused.append(hwnd) or True,
+            launcher=lambda args: launches.append(args),
+        )
+
+        result = controller.open_app("notepad")
+
+        self.assertEqual(result.status, ResultStatus.DONE)
+        self.assertEqual(focused, [99])
+        self.assertEqual(launches, [])
+
+    def test_close_app_posts_normal_close_and_reports_exit(self):
+        state = {"closed": False, "windows": []}
+
+        def processes():
+            return [] if state["closed"] else [
+                ProcessInfo(1234, "notepad.exe", "C:/Windows/notepad.exe")
+            ]
+
+        def close(hwnd):
+            state["windows"].append(hwnd)
+            state["closed"] = True
+
+        controller = DesktopController(
+            processes=processes,
+            windows=lambda: [WindowInfo(99, 1234, "Untitled - Notepad")],
+            close=close,
+            sleeper=lambda seconds: None,
+            wait_seconds=0,
+        )
+
+        result = controller.close_app("notepad")
+
+        self.assertEqual(result.status, ResultStatus.DONE)
+        self.assertEqual(state["windows"], [99])
+        self.assertIn("exited", result.message)
+
+
+class MediaTests(unittest.TestCase):
+    class FakeVolume:
+        def __init__(self, level=0.5, muted=False):
+            self.level = level
+            self.muted = muted
+
+        def GetMasterVolumeLevelScalar(self):
+            return self.level
+
+        def SetMasterVolumeLevelScalar(self, value, _event):
+            self.level = value
+
+        def GetMute(self):
+            return self.muted
+
+    def test_volume_requires_a_level_or_change(self):
+        result = media.set_volume()
+        self.assertEqual(result.status, ResultStatus.ASK)
+
+    def test_volume_sets_exact_level(self):
+        endpoint = self.FakeVolume(0.16)
+        with patch.object(media, "_com_apartment", lambda: contextlib.nullcontext()):
+            with patch.object(media, "_volume_endpoint", return_value=endpoint):
+                result = media.set_volume(level=25)
+        self.assertEqual(result.status, ResultStatus.DONE)
+        self.assertIn("25%", result.message)
+        self.assertAlmostEqual(endpoint.level, 0.25)
+
+    def test_volume_change_is_relative(self):
+        endpoint = self.FakeVolume(0.16)
+        with patch.object(media, "_com_apartment", lambda: contextlib.nullcontext()):
+            with patch.object(media, "_volume_endpoint", return_value=endpoint):
+                result = media.set_volume(change=10)
+        self.assertEqual(result.status, ResultStatus.DONE)
+        self.assertIn("+10", result.message)
+        self.assertIn("26%", result.message)
+
+    def test_brightness_sets_exact_level(self):
+        state = {"level": 80}
+
+        class Methods:
+            def WmiSetBrightness(self, _timeout, value):
+                state["level"] = value
+
+        with patch.object(media, "_com_apartment", lambda: contextlib.nullcontext()):
+            with patch.object(
+                media,
+                "_brightness_state",
+                side_effect=lambda: (state["level"], Methods()),
+            ):
+                result = media.set_brightness(level=45)
+
+        self.assertEqual(result.status, ResultStatus.DONE)
+        self.assertEqual(state["level"], 45)
+        self.assertIn("45%", result.message)
+
+    def test_brightness_missing_level_asks(self):
+        result = media.set_brightness()
+        self.assertEqual(result.status, ResultStatus.ASK)
+
+    def test_brightness_falls_back_to_powershell_cim(self):
+        state = {"level": 80}
+
+        class Methods:
+            def WmiSetBrightness(self, _timeout, _value):
+                raise OSError("native method failed")
+
+        completed = subprocess.CompletedProcess([], 0, "", "")
+        with patch.object(media, "_com_apartment", lambda: contextlib.nullcontext()):
+            with patch.object(
+                media,
+                "_brightness_state",
+                side_effect=lambda: (state["level"], Methods()),
+            ):
+                with patch.object(media.subprocess, "run", return_value=completed) as run:
+                    result = media.set_brightness(level=45)
+
+        self.assertEqual(result.status, ResultStatus.DONE)
+        self.assertTrue(run.called)
+        self.assertIn("Brightness=45", run.call_args.args[0][-1])
+
+
+class BrowserServiceTests(unittest.TestCase):
+    class FakeController:
+        def __init__(self):
+            self.url = "about:blank"
+            self.title = ""
+            self.text = ""
+            self.filled = []
+
+        def navigate(self, url):
+            self.url = url
+            self.title = "Test Page"
+            self.text = "Hello from the page."
+            return self.snapshot()
+
+        def snapshot(self, max_chars=50_000):
+            return PageSnapshot(self.url, self.title, self.text)
+
+        def fill(self, fields):
+            self.filled = list(fields)
+            return [field["selector"] for field in fields]
+
+    def _service(self, allowed=("example.com",)):
+        return BrowserService(self.FakeController(), allowed_sites=allowed)
+
+    def test_approved_domain_and_subdomain_are_allowed(self):
+        service = self._service()
+        with patch(
+            "browser.service.validate_public_url",
+            side_effect=lambda url: url,
+        ):
+            page = service.browse("https://www.example.com/docs")
+        self.assertEqual(page.url, "https://www.example.com/docs")
+        self.assertIn("example.com", service.current_url)
+
+    def test_allowed_site_config_accepts_scheme_and_path(self):
+        service = BrowserService(
+            self.FakeController(),
+            allowed_sites=("https://Example.com/path",),
+        )
+        self.assertEqual(service.allowed_sites, ("example.com",))
+
+    def test_unapproved_domain_is_rejected(self):
+        service = self._service()
+        with patch(
+            "browser.service.validate_public_url",
+            side_effect=lambda url: url,
+        ):
+            with self.assertRaises(ValueError):
+                service.browse("https://evil.example.net/")
+
+    def test_empty_allowlist_rejects_browsing(self):
+        service = self._service(allowed=())
+        with patch(
+            "browser.service.validate_public_url",
+            side_effect=lambda url: url,
+        ):
+            with self.assertRaises(ValueError):
+                service.browse("https://example.com/")
+
+    def test_redirect_outside_allowlist_is_rejected(self):
+        controller = self.FakeController()
+        service = BrowserService(controller, allowed_sites=("example.com",))
+
+        def navigate(_url):
+            controller.url = "https://evil.example.net/"
+            return controller.snapshot()
+
+        controller.navigate = navigate
+        with patch(
+            "browser.service.validate_public_url",
+            side_effect=lambda url: url,
+        ):
+            with self.assertRaises(ValueError):
+                service.browse("https://example.com/")
+
+    def test_sensitive_fields_are_refused(self):
+        service = self._service()
+        with self.assertRaises(ValueError):
+            service._validate_fields(
+                [{"selector": "input[type=password]", "value": "secret"}]
+            )
+
+    def test_form_confirmation_hides_values(self):
+        service = self._service()
+        service.current_url = "https://example.com/form"
+        prompt = service.form_confirmation(
+            [{"selector": "#email", "value": "person@example.com"}]
+        )
+        self.assertIn("#email", prompt)
+        self.assertNotIn("person@example.com", prompt)
+
+    def test_fill_returns_selectors_only(self):
+        service = self._service()
+        service.controller.url = "https://example.com/form"
+        with patch(
+            "browser.service.validate_public_url",
+            side_effect=lambda url: url,
+        ):
+            filled = service.fill(
+                [{"selector": "#email", "value": "person@example.com"}]
+            )
+        self.assertEqual(filled, ["#email"])
+        self.assertEqual(service.controller.filled[0]["value"], "person@example.com")
+
+
 
 
 if __name__ == "__main__":

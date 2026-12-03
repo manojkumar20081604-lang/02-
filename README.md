@@ -2,7 +2,7 @@
 
 A local-first desktop AI assistant for Windows. It chats, remembers facts and conversations, uses approved tools, reads the web, controls a few desktop actions, and can run with a terminal UI, a PySide6 window, a floating pet, or voice.
 
-This follows the 12-phase master plan, with `DEX.txt` as the original build order. The current build covers the core brain, safety work, Phase 4 UI, Phase 6 agent engine, Phase 7 background tasks with time budgets, resume, natural-language controls, routines, quiet hours, and model-unavailable pause/retry, Phase 8 research and coding agents, a workspace undo journal, voice, and plugins.
+This follows the 12-phase master plan, with `DEX.txt` as the original build order. The current build covers the core brain, safety work, Phase 4 UI, Phase 6 agent engine, Phase 7 background tasks with time budgets, resume, natural-language controls, routines, quiet hours, and model-unavailable pause/retry, Phase 8 research and coding agents, Phase 9 browser and desktop control, a workspace undo journal, voice, and plugins.
 
 ## Status
 
@@ -21,12 +21,15 @@ Done:
 - Web search and readable page fetching over plain HTTP
 - Text CLI with Rich
 - PySide6 chat window with confirmation dialogs, live activity panel, memory panel, and Stop button
-- Settings dialog for model, host, owner, timezone, steps, planner, task budget, quiet hours, wake behavior, and OBS host/port
+- Settings dialog for model, host, owner, timezone, steps, planner, task budget, quiet hours, wake behavior, OBS host/port, and browser sites/headless/path
 - Planner, executor, observer, and verifier orchestration with retries and cancellation
 - Background task runner with persisted checkpoints, time budgets, manual and automatic resume, and a Tasks dialog
 - File-defined agents in `agents/` with background-tool restrictions and per-agent time/step budgets
 - Deep research tasks that plan questions, read public pages, check every quote in code, and save a cited report
 - Coding agent workflow: repository inspection, diff proposal, explicit approval, Git checkpoint, and pytest in a restricted copy
+- Approved-site browser automation through headless Edge/Chrome DevTools Protocol, with readable page text and sensitive-field protection
+- Desktop app control: open or focus running apps, politely close apps by name, and list open windows, with three independent self-protection checks
+- Volume and brightness controls with exact-level and relative-step semantics
 - Routines for reminders, instructions, and background tasks, with once/daily/weekly/monthly/interval/idle/startup schedules, a Routines dialog, and quiet hours
 - Undo journal for workspace file create, write, delete, and move operations, plus settings changes
 - Floating always-on-top pet orb with drag, hide/show chat, and saved position
@@ -34,11 +37,10 @@ Done:
 - Speech output with pyttsx3, including think-tag and emoji cleanup
 - Plugin loader: drop a `.py` file into `plugins/` to add tools
 - Optional OBS control with confirmations
-- 105 pytest tests passing
+- 124 pytest tests passing
 
 Not built yet:
 
-- Phase 9: browser automation and desktop control
 - Phase 10: HUD and avatar states
 - Phase 12: PyInstaller packaging, installer, and startup option
 - Semantic memory with ChromaDB
@@ -49,6 +51,7 @@ Not built yet:
 - Python 3.11+
 - [Ollama](https://ollama.com) running locally
 - A tool-capable model
+- Microsoft Edge or Google Chrome for approved-site browser automation
 
 The machine is currently configured to use the already-installed `bonsai-2:9b`. The example config suggests `qwen3:8b`; the master plan's target is `llama3.1:8b`. Measure a few replies before pulling a larger model.
 
@@ -143,6 +146,9 @@ agent/
   observer.py           records real step output
   verifier.py           checks the last tool result
   orchestrator.py       plans, executes, retries, cancels, and answers
+browser/
+  controller.py         isolated CDP browser, navigation, text, and form filling
+  service.py            approved sites, untrusted reads, and field policy
 tasks/
   runner.py             one background task with checkpoints, budgets, and resume
   tools.py              task status, stop, write-up, amend, and start-research tools
@@ -177,9 +183,11 @@ brain/
 security/
   untrusted.py          marks web and file text as data
 tools/
-  registry.py           permissions, validation, timeouts, result words
+  registry.py           permissions, validation, timeouts, result words, redaction
   system.py             time, Notepad, screenshots
-  browser.py            open websites
+  browser.py            website, approved-site browsing, reading, and form tools
+  desktop.py            process/window listing, app focus, polite close
+  media.py              volume and brightness controls
   notes.py              facts, notes, recall, memory listing
   web.py                web search and readable page fetching
   obs.py                optional OBS WebSocket controls
@@ -225,8 +233,8 @@ Web pages, search results, and file contents are wrapped as untrusted data. Inst
 
 | Permission | Tools |
 | --- | --- |
-| SAFE | `get_current_time`, `open_website`, `open_notepad`, `save_note`, `list_notes`, `remember_fact`, `list_memory`, `recall_memory`, `list_workspace_files`, `read_file`, `web_search`, `read_web_page`, `inspect_repository`, `propose_code_change`, `coding_status`, `obs_status`, `obs_list_scenes`, `add_routine`, `list_routines` |
-| CONFIRM | `take_screenshot`, `write_file`, `move_file`, `delete_file`, `undo_last`, `forget_fact`, `remove_routine`, `apply_code_change`, `obs_switch_scene`, `obs_start_stream`, `obs_stop_stream`, `obs_start_recording`, `obs_stop_recording`, `obs_toggle_mute` |
+| SAFE | `get_current_time`, `open_website`, `open_notepad`, `browse_website`, `read_browser_page`, `list_open_apps`, `get_volume`, `set_volume`, `get_brightness`, `set_brightness`, `save_note`, `list_notes`, `remember_fact`, `list_memory`, `recall_memory`, `list_workspace_files`, `read_file`, `web_search`, `read_web_page`, `inspect_repository`, `propose_code_change`, `coding_status`, `obs_status`, `obs_list_scenes`, `add_routine`, `list_routines` |
+| CONFIRM | `take_screenshot`, `open_app`, `close_app`, `fill_browser_form`, `write_file`, `move_file`, `delete_file`, `undo_last`, `forget_fact`, `remove_routine`, `apply_code_change`, `obs_switch_scene`, `obs_start_stream`, `obs_stop_stream`, `obs_start_recording`, `obs_stop_recording`, `obs_toggle_mute` |
 | BLOCKED | not registered; there is intentionally no shell or arbitrary-code tool |
 
 In the PySide6 UI, task tools also include `task_status`, `stop_task`, `write_up_task`, `amend_task`, and `start_research`. They are SAFE and only control the local background task runner.
@@ -241,7 +249,25 @@ Coding tools are jailed to `CODING_DIR` (default `workspace/`). They refuse to t
 
 `web_search` uses Bing RSS results and returns titles, links, and snippets. `read_web_page` fetches a URL and extracts readable text, capped by `max_chars`. Both are read-only and SAFE. They reject private and loopback addresses, and every redirect is resolved and rechecked before the next request.
 
-These tools use plain HTTP, so JavaScript-heavy pages may return little text. Use `open_website` for those. To swap search providers, edit `web_search` in `tools/web.py`.
+These tools use plain HTTP, so JavaScript-heavy pages may return little text. Use `open_website` to show the page in the normal browser, or `browse_website`/`read_browser_page` for approved pages that need JavaScript. To swap search providers, edit `web_search` in `tools/web.py`.
+
+## Browser and desktop control
+
+Browser automation uses an isolated headless Edge or Chrome profile through the Chrome DevTools Protocol. It does not use Playwright. Add approved domains in `.env`; exact domains and their subdomains are allowed:
+
+```text
+BROWSER_ALLOWED_SITES=example.com,docs.python.org
+BROWSER_HEADLESS=true
+BROWSER_PATH=
+```
+
+`BROWSER_PATH` can point to a specific browser executable. With no approved sites, browser tools refuse to navigate. `browse_website` navigates to an approved URL and returns the title and readable text; `read_browser_page` reads the current approved page. Page text is wrapped as untrusted data. Redirects are checked against the allowlist before their content is returned.
+
+`fill_browser_form` fills named fields without submitting. It always asks for confirmation, hides values from the prompt and action log, refuses password, payment, token, OTP, CAPTCHA, and similar sensitive fields, and does not attempt CAPTCHA bypasses or spam. Only use it on forms you are allowed to fill.
+
+`open_app` focuses an app if it is already running and only launches it otherwise. `close_app` asks politely with a normal window-close message and never force-kills. It refuses to close 02 itself using three independent checks: the same process tree, a command line pointing at the 02 entrypoint, and the same executable file.
+
+`get_volume`, `set_volume`, `get_brightness`, and `set_brightness` report real levels. Pass `level` to set an exact 0-100 value, or `change` to step relatively. If neither is given, the tool asks instead of guessing. Brightness depends on hardware support; unsupported monitors return a clear failure instead of pretending.
 
 ## Research agent
 
@@ -281,7 +307,7 @@ Files in `plugins/` are loaded at startup. Each plugin must expose a `tools()` f
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-The suite covers memory and facts, session scoping, note search, task lifecycle, interruption limits and resume, model-unavailable pause/retry, task status/stop/write-up/amend controls, confirmation denial, argument validation, result statuses, tool timeouts, the repeat-call guard, agent event callbacks and cancellation, planner parsing, verifier statuses, orchestrator retries, cancellation and time budgets, background task checkpoints, budgets, resume and cancellation, routine scheduling including idle resets, quiet-hours windows, routine grace skips, agent-file parsing and background-tool restrictions, SSRF address checks, research planning/reporting, quote verification, hallucinated-quote omission, search-snippet exclusion, saved-page evidence, research task integration, Git checkpoints, coding proposal/approval gating, protected paths, syntax validation, and a real pytest run in a temporary workspace, undo journal create/write/delete/move/settings restoration, env-file updates, the workspace path sandbox, OBS metadata, plugin loading, web HTML/RSS parsing, think-tag filtering, untrusted wrapping, prompt facts, and wake-word extraction.
+The suite covers memory and facts, session scoping, note search, task lifecycle, interruption limits and resume, model-unavailable pause/retry, task status/stop/write-up/amend controls, confirmation denial, argument validation, result statuses, tool timeouts, sensitive-argument redaction, the repeat-call guard, agent event callbacks and cancellation, planner parsing, verifier statuses, orchestrator retries, cancellation and time budgets, background task checkpoints, budgets, resume and cancellation, routine scheduling including idle resets, quiet-hours windows, routine grace skips, agent-file parsing and background-tool restrictions, SSRF address checks, research planning/reporting, quote verification, hallucinated-quote omission, search-snippet exclusion, saved-page evidence, research task integration, Git checkpoints, coding proposal/approval gating, protected paths, syntax validation, and a real pytest run in a temporary workspace, approved-site browser policy including subdomains and redirects, sensitive form-field refusal, hidden confirmation values, desktop self-protection, app focus/close behavior, volume and brightness level/change/ask semantics, undo journal create/write/delete/move/settings restoration, env-file updates, the workspace path sandbox, OBS metadata, plugin loading, web HTML/RSS parsing, think-tag filtering, untrusted wrapping, prompt facts, and wake-word extraction.
 
 ## Environment limits
 
@@ -290,18 +316,20 @@ Windows Application Control blocks several downloaded DLLs on this machine:
 - faster-whisper, ctranslate2, and PyAV fail with `WinError 4551`.
 - Playwright's greenlet DLL fails the same way.
 
-The working substitutes are Vosk for speech recognition and plain HTTP for web reading/search. Browser automation and desktop control remain Phase 9 work and need a different approach, such as Windows UI Automation.
+The working substitutes are Vosk for speech recognition, plain HTTP for web reading/search, and the Chrome DevTools Protocol over installed Edge/Chrome for approved-site browser automation. Desktop control uses `psutil`, `ctypes`, and small Win32 calls; volume uses `pycaw`, and brightness uses WMI.
 
 ## Next steps
 
 Following the master plan:
 
-1. Start Phase 9: browser automation and desktop control.
-2. Later: ChromaDB semantic memory, HUD, packaging.
+1. Start Phase 10: HUD and avatar states.
+2. Later: ChromaDB semantic memory and Phase 12 packaging.
 
 ## Safety notes
 
 - Never store passwords, API keys, or card numbers in notes or memory.
+- Keep `BROWSER_ALLOWED_SITES` narrow; approved domains can contain sensitive sessions.
+- Browser form filling never submits automatically and refuses sensitive fields, but still review every confirmation.
 - Keep `workspace/` for file operations; do not widen the path sandbox casually.
 - Dangerous capabilities should be CONFIRM or BLOCKED, never SAFE.
 - Agent files under `agents/` and coding security controls are protected from the coding agent.
