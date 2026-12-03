@@ -10,9 +10,11 @@ from agent.orchestrator import Orchestrator
 from agents.loader import load_agent
 from brain import llm
 from brain.memory import Memory
+from brain.semantic_memory import SemanticMemory
 from coding.agent import CodingService
 from coding.tools import coding_tools
 from config import settings
+from tools.memory import memory_tools
 from tools.browser import browser_tools
 from tools.desktop import desktop_tools
 from tools.files import file_tools, undo_tools
@@ -20,10 +22,11 @@ from tools.media import media_tools
 from tools.notes import note_tools
 from tools.obs import obs_tools
 from tools.plugins import load_plugins
-from tools.registry import ToolRegistry
+from tools.registry import Permission, Tool, ToolRegistry
 from tools.system import system_tools
 from tools.web import web_tools
 from undo.journal import UndoJournal
+from phone.dashboard import PhoneDashboard
 from routines.tools import routine_tools
 
 console = Console()
@@ -72,11 +75,30 @@ def build_agent(confirmer=cli_confirm) -> tuple[Orchestrator, Memory]:
         confirmer=confirmer,
         log_action=memory.log_action,
     )
+    if settings.semantic_memory_enabled:
+        try:
+            semantic_memory = SemanticMemory(
+                settings.semantic_memory_path,
+                settings.semantic_memory_collection,
+            )
+            object.__setattr__(memory, "semantic_memory", semantic_memory)
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "Semantic memory initialization failed; continuing without it"
+            )
+
+    for tool in memory_tools(memory):
+        registry.register(tool)
+
     loaded = load_plugins(registry, settings.plugins_dir)
     if loaded:
         logging.getLogger(__name__).info("plugins loaded: %s", ", ".join(loaded))
 
-    return Orchestrator(memory=memory, registry=registry), memory
+    return Orchestrator(
+        memory=memory,
+        registry=registry,
+        tools=[*registry.tools, *memory_tools(memory)],
+    ), memory
 
 
 def run_cli(agent: Orchestrator, session: str, voice: bool) -> None:
@@ -191,6 +213,9 @@ def main() -> None:
     parser.add_argument("--ui", action="store_true", help="launch the desktop window")
     parser.add_argument("--pet", action="store_true", help="launch the floating desktop pet")
     parser.add_argument("--hud", action="store_true", help="show the command center HUD")
+    parser.add_argument(
+        "--phone-dashboard", action="store_true", help="start the phone dashboard server"
+    )
     parser.add_argument("--clear", action="store_true", help="clear session history first")
     args = parser.parse_args()
 
@@ -210,6 +235,26 @@ def main() -> None:
 
     agent, memory = build_agent()
 
+    dashboard = None
+    if settings.phone_dashboard_enabled or args.phone_dashboard:
+        try:
+            dashboard = PhoneDashboard(
+                agent,
+                memory,
+                host=settings.phone_dashboard_host,
+                port=settings.phone_dashboard_port,
+                token_ttl_seconds=settings.phone_dashboard_token_ttl,
+                login_rate_limit=settings.phone_dashboard_login_rate_limit,
+                ssl_cert=settings.phone_dashboard_ssl_cert,
+                ssl_key=settings.phone_dashboard_ssl_key,
+            )
+            dashboard.start()
+            console.print(
+                f"[green]Phone dashboard pairing key:[/green] {dashboard.pairing_key}"
+            )
+        except Exception:
+            logging.getLogger(__name__).exception("Phone dashboard failed to start")
+
     if args.clear:
         memory.clear_session(args.session)
 
@@ -220,7 +265,7 @@ def main() -> None:
             console.print(f"[red]UI unavailable:[/red] {exc}")
             console.print("Install it with: pip install PySide6")
             sys.exit(1)
-        run_ui(agent, pet=args.pet, hud=args.hud)
+        run_ui(agent, pet=args.pet, hud=args.hud, dashboard=dashboard)
     else:
         run_cli(agent, args.session, args.voice)
 

@@ -92,6 +92,18 @@ class SettingsDialog(QDialog):
         self.auto_start = QCheckBox("Start 02 with Windows")
         self.auto_start.setChecked(settings.auto_start)
         form.addRow("Auto-start", self.auto_start)
+        self.semantic_memory_enabled = QCheckBox("Enable semantic memory")
+        self.semantic_memory_enabled.setChecked(settings.semantic_memory_enabled)
+        form.addRow("Semantic memory", self.semantic_memory_enabled)
+        self.phone_dashboard_enabled = QCheckBox("Enable phone dashboard")
+        self.phone_dashboard_enabled.setChecked(settings.phone_dashboard_enabled)
+        form.addRow("Phone dashboard", self.phone_dashboard_enabled)
+        self.phone_dashboard_host = QLineEdit(settings.phone_dashboard_host)
+        form.addRow("Phone dashboard host", self.phone_dashboard_host)
+        self.phone_dashboard_port = QSpinBox()
+        self.phone_dashboard_port.setRange(1, 65535)
+        self.phone_dashboard_port.setValue(settings.phone_dashboard_port)
+        form.addRow("Phone dashboard port", self.phone_dashboard_port)
         self.theme_color = QLineEdit(settings.theme_color)
         form.addRow("Accent color (hex)", self.theme_color)
         self.reduce_motion = QCheckBox("Reduce motion")
@@ -135,6 +147,10 @@ class SettingsDialog(QDialog):
         browser_allowed_sites = self.browser_allowed_sites.text().strip()
         browser_path = self.browser_path.text().strip()
         auto_start = self.auto_start.isChecked()
+        semantic_memory_enabled = self.semantic_memory_enabled.isChecked()
+        phone_dashboard_enabled = self.phone_dashboard_enabled.isChecked()
+        phone_dashboard_host = self.phone_dashboard_host.text().strip()
+        phone_dashboard_port = self.phone_dashboard_port.value()
         theme_color = self.theme_color.text().strip()
         hud_hotkey = self.hud_hotkey.text().strip()
 
@@ -196,6 +212,10 @@ class SettingsDialog(QDialog):
                 ),
                 "BROWSER_PATH": browser_path,
                 "AUTO_START": "true" if auto_start else "false",
+                "SEMANTIC_MEMORY_ENABLED": "true" if semantic_memory_enabled else "false",
+                "PHONE_DASHBOARD_ENABLED": "true" if phone_dashboard_enabled else "false",
+                "PHONE_DASHBOARD_HOST": phone_dashboard_host,
+                "PHONE_DASHBOARD_PORT": str(phone_dashboard_port),
                 "THEME_COLOR": theme_color,
                 "REDUCE_MOTION": (
                     "true" if self.reduce_motion.isChecked() else "false"

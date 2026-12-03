@@ -138,6 +138,25 @@ class Settings:
     obs_host: str = os.getenv("OBS_HOST", "127.0.0.1")
     obs_port: int = int(os.getenv("OBS_PORT", "4455"))
     obs_password: str = os.getenv("OBS_PASSWORD", "")
+    semantic_memory_enabled: bool = _env_bool("SEMANTIC_MEMORY_ENABLED", False)
+    semantic_memory_path: Path = _env_path(
+        "SEMANTIC_MEMORY_PATH", _data_default / "semantic_memory"
+    )
+    semantic_memory_collection: str = (
+        os.getenv("SEMANTIC_MEMORY_COLLECTION", "memory").strip() or "memory"
+    )
+    semantic_memory_top_k: int = int(os.getenv("SEMANTIC_MEMORY_TOP_K", "5"))
+    phone_dashboard_enabled: bool = _env_bool("PHONE_DASHBOARD_ENABLED", False)
+    phone_dashboard_host: str = (
+        os.getenv("PHONE_DASHBOARD_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    )
+    phone_dashboard_port: int = int(os.getenv("PHONE_DASHBOARD_PORT", "8765"))
+    phone_dashboard_token_ttl: int = int(os.getenv("PHONE_DASHBOARD_TOKEN_TTL", "3600"))
+    phone_dashboard_login_rate_limit: int = int(
+        os.getenv("PHONE_DASHBOARD_LOGIN_RATE_LIMIT", "5")
+    )
+    phone_dashboard_ssl_cert: str = os.getenv("PHONE_DASHBOARD_SSL_CERT", "").strip()
+    phone_dashboard_ssl_key: str = os.getenv("PHONE_DASHBOARD_SSL_KEY", "").strip()
 
     @property
     def db_path(self) -> Path:
@@ -155,6 +174,7 @@ settings.plugins_dir.mkdir(parents=True, exist_ok=True)
 settings.agents_dir.mkdir(parents=True, exist_ok=True)
 settings.coding_dir.mkdir(parents=True, exist_ok=True)
 settings.research_dir.mkdir(parents=True, exist_ok=True)
+settings.semantic_memory_path.mkdir(parents=True, exist_ok=True)
 settings.screenshot_dir.mkdir(parents=True, exist_ok=True)
 
 legacy_db = settings.data_dir / "dexter.db"

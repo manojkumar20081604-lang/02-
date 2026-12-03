@@ -751,7 +751,9 @@ class ChatWindow(QWidget):
         super().closeEvent(event)
 
 
-def run_ui(agent, pet: bool = False, hud: bool = False) -> int:
+def run_ui(
+    agent, pet: bool = False, hud: bool = False, dashboard: Any = None
+) -> int:
     app = QApplication.instance() or QApplication([])
     window = ChatWindow(agent, auto_resume=True)
     window.routines.start()
@@ -800,6 +802,9 @@ def run_ui(agent, pet: bool = False, hud: bool = False) -> int:
             app.aboutToQuit.connect(emergency.close)
         except Exception as exc:
             window.status.setText(f"Hotkey unavailable: {exc}")
+
+    if dashboard is not None:
+        app.aboutToQuit.connect(dashboard.stop)
 
     QTimer.singleShot(500, window._resume_next_interrupted)
     return app.exec()

@@ -44,11 +44,14 @@ Done:
 - Optional OBS control with confirmations
 - Windows auto-start via `AUTO_START` (toggle in Settings)
 - Global emergency-stop hotkey (`EMERGENCY_STOP_HOTKEY`, default `Ctrl+Alt+E`) that stops the current agent run
-- 132 pytest tests passing
+- Optional semantic memory with ChromaDB or SQLite fallback
+- Optional phone dashboard with pairing key, rate-limited login, and expiring tokens
+- Release packaging: PyInstaller spec, icon generator, version resources, build script, and Inno Setup script
+- 147 pytest tests passing
 
 Not built yet:
 
-- Phase 12: PyInstaller packaging, installer, and startup option
+- None remaining from the master plan
 - Semantic memory with ChromaDB
 
 ## Requirements
@@ -365,6 +368,14 @@ Recovery:
 - Settings auto-start can register `02.exe --ui` in the Windows Run key so 02 starts with Windows.
 - The global emergency-stop hotkey (`EMERGENCY_STOP_HOTKEY`, default `Ctrl+Alt+E`) stops the current agent run.
 
+## Semantic memory (optional)
+
+Set `SEMANTIC_MEMORY_ENABLED=true` to store remembered facts in a semantic index. When `chromadb` is installed, facts are stored in a local ChromaDB collection at `SEMANTIC_MEMORY_PATH`; otherwise 02 falls back to a SQLite vector store with a deterministic embedding function. The `semantic_search` tool searches stored facts by meaning rather than exact keywords. Set `SEMANTIC_MEMORY_TOP_K` to limit results.
+
+## Phone dashboard (optional)
+
+Set `PHONE_DASHBOARD_ENABLED=true` or run `02.exe --phone-dashboard` to start a local web dashboard. The pairing key is shown in the console and at `/pairing-key`. Clients log in with `/login` and receive an expiring bearer token. Login attempts are rate-limited per client IP. Plain HTTP is intended for local home networks only; use `PHONE_DASHBOARD_SSL_CERT` and `PHONE_DASHBOARD_SSL_KEY` for HTTPS, or access through an SSH tunnel. Do not expose the dashboard to the public internet.
+
 Sign the binaries only if you share 02 with others. On managed machines, Device Guard or AppLocker may block the unsigned executable until it is signed or allowed.
 
 ## Environment limits
@@ -378,9 +389,7 @@ The working substitutes are Vosk for speech recognition, plain HTTP for web read
 
 ## Next steps
 
-Following the master plan:
-
-1. Later: optional phone dashboard and ChromaDB semantic memory if recall quality becomes poor.
+All master plan phases are complete. Optional future work includes a phone dashboard and ChromaDB semantic memory if recall quality becomes poor.
 
 ## Safety notes
 

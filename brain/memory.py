@@ -4,7 +4,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
+
+from brain.semantic_memory import SemanticMemoryResult
 
 
 def _now() -> str:
@@ -14,6 +16,7 @@ def _now() -> str:
 @dataclass
 class Memory:
     db_path: Path
+    semantic_memory: Any = None
 
     def _connect(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -208,6 +211,13 @@ class Memory:
                 """,
                 (cleaned_key, cleaned_value, now, now),
             )
+        if self.semantic_memory is not None:
+            try:
+                self.semantic_memory.add(
+                    cleaned_key, cleaned_value, {"source": "fact"}
+                )
+            except Exception:
+                pass
         return cleaned_key
 
     def forget_fact(self, key: str) -> bool:
@@ -218,7 +228,13 @@ class Memory:
             cursor = connection.execute(
                 "DELETE FROM user_memory WHERE key = ?", (cleaned_key,)
             )
-            return cursor.rowcount > 0
+            deleted = cursor.rowcount > 0
+        if self.semantic_memory is not None:
+            try:
+                self.semantic_memory.delete(cleaned_key)
+            except Exception:
+                pass
+        return deleted
 
     def list_facts(self, limit: int = 50) -> list[dict[str, str]]:
         with self._open() as connection:
@@ -250,6 +266,11 @@ class Memory:
                 (pattern, pattern, max(1, min(limit, 50))),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def semantic_search(self, query: str, top_k: int = 5) -> list[SemanticMemoryResult]:
+        if self.semantic_memory is None:
+            return []
+        return self.semantic_memory.search(query, top_k=top_k)
 
     def core_facts_text(self, limit: int = 10, max_chars: int = 1200) -> str:
         lines: list[str] = []
