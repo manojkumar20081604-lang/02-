@@ -43,6 +43,7 @@ class Tool:
     func: Callable[..., str | ToolResult]
     short_description: str = ""
     timeout: float = 30.0
+    confirmation: Callable[[dict[str, Any]], str] | None = None
 
     def definition(self, short: bool = False) -> dict[str, Any]:
         description = self.description
@@ -191,10 +192,28 @@ class ToolRegistry:
             return result
 
         if tool.permission == Permission.CONFIRM:
-            preview = str(arguments)
-            if len(preview) > 300:
-                preview = f"{preview[:300]}..."
-            approved = bool(self.confirmer and self.confirmer(f"Run {name} with {preview}?"))
+            if tool.confirmation is not None:
+                try:
+                    prompt = tool.confirmation(arguments)
+                except Exception as exc:
+                    result = ToolResult(
+                        ResultStatus.FAILED,
+                        f"Could not prepare confirmation for {name}: {exc}",
+                    )
+                    self._log(
+                        session,
+                        name,
+                        arguments,
+                        str(result),
+                        result.status.value,
+                    )
+                    return result
+            else:
+                preview = str(arguments)
+                if len(preview) > 300:
+                    preview = f"{preview[:300]}..."
+                prompt = f"Run {name} with {preview}?"
+            approved = bool(self.confirmer and self.confirmer(prompt))
             if not approved:
                 result = ToolResult(
                     ResultStatus.FAILED,

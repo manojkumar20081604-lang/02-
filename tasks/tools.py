@@ -30,6 +30,22 @@ def task_tools(runner: TaskRunner) -> list[Tool]:
             "Adding the instruction to the running task's plan.",
         )
 
+    def start_research(request: str) -> ToolResult:
+        request = request.strip()
+        if not request:
+            raise ValueError("request cannot be empty")
+        try:
+            task_id = runner.start(request, agent="researcher")
+        except (OSError, ValueError, RuntimeError) as exc:
+            return ToolResult(ResultStatus.FAILED, f"Could not start research: {exc}")
+        return ToolResult(
+            ResultStatus.STARTED,
+            (
+                f"Started research task #{task_id}. It will read public pages, "
+                "check every quote in code, and save a cited report."
+            ),
+        )
+
     return [
         Tool(
             name="task_status",
@@ -76,5 +92,24 @@ def task_tools(runner: TaskRunner) -> list[Tool]:
             },
             permission=Permission.CONFIRM,
             func=amend_task,
+        ),
+        Tool(
+            name="start_research",
+            description=(
+                "Start a background research agent that reads public web pages "
+                "and writes a report with code-checked quotes and citations."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "request": {
+                        "type": "string",
+                        "description": "The research question or topic.",
+                    }
+                },
+                "required": ["request"],
+            },
+            permission=Permission.SAFE,
+            func=start_research,
         ),
     ]

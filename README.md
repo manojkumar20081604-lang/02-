@@ -2,7 +2,7 @@
 
 A local-first desktop AI assistant for Windows. It chats, remembers facts and conversations, uses approved tools, reads the web, controls a few desktop actions, and can run with a terminal UI, a PySide6 window, a floating pet, or voice.
 
-This follows the 12-phase master plan, with `DEX.txt` as the original build order. The current build covers the core brain, safety work, Phase 4 UI, Phase 6 agent engine, Phase 7 background tasks with time budgets, resume, natural-language controls, routines, quiet hours, and model-unavailable pause/retry, a workspace undo journal, voice, and plugins.
+This follows the 12-phase master plan, with `DEX.txt` as the original build order. The current build covers the core brain, safety work, Phase 4 UI, Phase 6 agent engine, Phase 7 background tasks with time budgets, resume, natural-language controls, routines, quiet hours, and model-unavailable pause/retry, Phase 8 research and coding agents, a workspace undo journal, voice, and plugins.
 
 ## Status
 
@@ -24,6 +24,9 @@ Done:
 - Settings dialog for model, host, owner, timezone, steps, planner, task budget, quiet hours, wake behavior, and OBS host/port
 - Planner, executor, observer, and verifier orchestration with retries and cancellation
 - Background task runner with persisted checkpoints, time budgets, manual and automatic resume, and a Tasks dialog
+- File-defined agents in `agents/` with background-tool restrictions and per-agent time/step budgets
+- Deep research tasks that plan questions, read public pages, check every quote in code, and save a cited report
+- Coding agent workflow: repository inspection, diff proposal, explicit approval, Git checkpoint, and pytest in a restricted copy
 - Routines for reminders, instructions, and background tasks, with once/daily/weekly/monthly/interval/idle/startup schedules, a Routines dialog, and quiet hours
 - Undo journal for workspace file create, write, delete, and move operations, plus settings changes
 - Floating always-on-top pet orb with drag, hide/show chat, and saved position
@@ -31,11 +34,10 @@ Done:
 - Speech output with pyttsx3, including think-tag and emoji cleanup
 - Plugin loader: drop a `.py` file into `plugins/` to add tools
 - Optional OBS control with confirmations
-- 90 pytest tests passing
+- 105 pytest tests passing
 
 Not built yet:
 
-- Phase 8: deep research and coding agents
 - Phase 9: browser automation and desktop control
 - Phase 10: HUD and avatar states
 - Phase 12: PyInstaller packaging, installer, and startup option
@@ -143,6 +145,20 @@ agent/
   orchestrator.py       plans, executes, retries, cancels, and answers
 tasks/
   runner.py             one background task with checkpoints, budgets, and resume
+  tools.py              task status, stop, write-up, amend, and start-research tools
+agents/
+  loader.py             Markdown agent-file parsing and background safety checks
+  researcher.md         background research instructions, tools, and budget
+  coder.md              coding instructions, tools, and budget
+research/
+  agent.py              plan, investigate, review, write, and verify research stages
+  verification.py       code-checked quote matching against saved page text
+  store.py              saved public pages used as evidence
+  models.py             Finding data model
+coding/
+  repo.py               protected paths, Git checkpoints, and repository index
+  agent.py              proposal, diff, approval, apply, and test workflow
+  tools.py              inspect/propose/apply/status coding tools
 routines/
   schedule.py           once/daily/weekly/monthly/interval/startup scheduling
   engine.py             one scheduler thread with grace windows and quiet hours
@@ -209,19 +225,39 @@ Web pages, search results, and file contents are wrapped as untrusted data. Inst
 
 | Permission | Tools |
 | --- | --- |
-| SAFE | `get_current_time`, `open_website`, `open_notepad`, `save_note`, `list_notes`, `remember_fact`, `list_memory`, `recall_memory`, `list_workspace_files`, `read_file`, `web_search`, `read_web_page`, `obs_status`, `obs_list_scenes`, `add_routine`, `list_routines` |
-| CONFIRM | `take_screenshot`, `write_file`, `move_file`, `delete_file`, `undo_last`, `forget_fact`, `remove_routine`, `obs_switch_scene`, `obs_start_stream`, `obs_stop_stream`, `obs_start_recording`, `obs_stop_recording`, `obs_toggle_mute` |
+| SAFE | `get_current_time`, `open_website`, `open_notepad`, `save_note`, `list_notes`, `remember_fact`, `list_memory`, `recall_memory`, `list_workspace_files`, `read_file`, `web_search`, `read_web_page`, `inspect_repository`, `propose_code_change`, `coding_status`, `obs_status`, `obs_list_scenes`, `add_routine`, `list_routines` |
+| CONFIRM | `take_screenshot`, `write_file`, `move_file`, `delete_file`, `undo_last`, `forget_fact`, `remove_routine`, `apply_code_change`, `obs_switch_scene`, `obs_start_stream`, `obs_stop_stream`, `obs_start_recording`, `obs_stop_recording`, `obs_toggle_mute` |
 | BLOCKED | not registered; there is intentionally no shell or arbitrary-code tool |
 
+In the PySide6 UI, task tools also include `task_status`, `stop_task`, `write_up_task`, `amend_task`, and `start_research`. They are SAFE and only control the local background task runner.
+
 File tools are jailed to `workspace/`. Attempts to use `..` or absolute paths outside it are rejected.
+
+Coding tools are jailed to `CODING_DIR` (default `workspace/`). They refuse to touch `.git`, `security/`, `undo/`, `agents/`, `.env`, `.env.example`, `config.py`, `main.py`, `tools/registry.py`, or `tools/files.py`. `propose_code_change` is SAFE because it only reads and returns a diff; applying always requires confirmation.
 
 `write_file`, `move_file`, `delete_file`, and `undo_last` journal workspace changes in `undo_journal`. Undo restores the last pending create, write, delete, move, or settings change; files over 1 MB are excluded from undo. Settings changes save a copy of the previous `.env`; restart 02 after undoing them.
 
 ## Web tools
 
-`web_search` uses Bing RSS results and returns titles, links, and snippets. `read_web_page` fetches a URL and extracts readable text, capped by `max_chars`. Both are read-only and SAFE.
+`web_search` uses Bing RSS results and returns titles, links, and snippets. `read_web_page` fetches a URL and extracts readable text, capped by `max_chars`. Both are read-only and SAFE. They reject private and loopback addresses, and every redirect is resolved and rechecked before the next request.
 
 These tools use plain HTTP, so JavaScript-heavy pages may return little text. Use `open_website` for those. To swap search providers, edit `web_search` in `tools/web.py`.
+
+## Research agent
+
+`agents/researcher.md` defines a background research agent. Ask for research in the UI or use `start_research`; the task runs through the normal background runner and appears in the Tasks dialog. The researcher plans questions, opens relevant pages, reviews gaps, writes a report, and verifies it.
+
+A finding is only kept when it contains a claim, a page URL, and an exact quote from that page. `research/verification.py` checks the quote against saved page text in code; a search snippet is never treated as evidence. Hallucinated or unsupported findings are omitted, and the report lists the gaps and verification counts. Saved pages live in `data/research/`.
+
+The researcher gets only `web_search` and `read_web_page`. It cannot use acting tools or read private memory. Its file sets a 10-minute and 6-step budget; the task budget can shorten that further.
+
+## Coding agent
+
+`agents/coder.md` defines the coding workflow. `inspect_repository` finds relevant files, and `propose_code_change` asks the model for a unified diff and a summary without writing anything. Applying a proposal requires explicit confirmation in `apply_code_change`.
+
+Before applying, 02 checks that the repository has not changed since the proposal, creates a Git checkpoint under `refs/02/checkpoints/`, and writes the proposed files. It then copies the repository to a temporary workspace and runs `pytest -q` there, so tests do not modify the real repository. The result includes the real test command and output.
+
+Coding is limited to the Python projects under `CODING_DIR` (default `workspace/`). The agent cannot edit `.git`, `security/`, `undo/`, `agents/`, `.env`, `.env.example`, `config.py`, `main.py`, `tools/registry.py`, or `tools/files.py`. When the coding folder is this project itself, its own agent, brain, coding, research, routine, security, task, tool, UI, plugin, and undo code are also protected. Python edits must parse with `ast`. A failed test leaves the applied change in place for inspection; use the checkpoint ref to review or recover.
 
 ## OBS setup
 
@@ -245,7 +281,7 @@ Files in `plugins/` are loaded at startup. Each plugin must expose a `tools()` f
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-The suite covers memory and facts, session scoping, note search, task lifecycle, interruption limits and resume, model-unavailable pause/retry, task status/stop/write-up/amend controls, confirmation denial, argument validation, result statuses, tool timeouts, the repeat-call guard, agent event callbacks and cancellation, planner parsing, verifier statuses, orchestrator retries, cancellation and time budgets, background task checkpoints, budgets, resume and cancellation, routine scheduling including idle resets, quiet-hours windows, routine grace skips, undo journal create/write/delete/move/settings restoration, env-file updates, the workspace path sandbox, OBS metadata, plugin loading, web HTML/RSS parsing, think-tag filtering, untrusted wrapping, prompt facts, and wake-word extraction.
+The suite covers memory and facts, session scoping, note search, task lifecycle, interruption limits and resume, model-unavailable pause/retry, task status/stop/write-up/amend controls, confirmation denial, argument validation, result statuses, tool timeouts, the repeat-call guard, agent event callbacks and cancellation, planner parsing, verifier statuses, orchestrator retries, cancellation and time budgets, background task checkpoints, budgets, resume and cancellation, routine scheduling including idle resets, quiet-hours windows, routine grace skips, agent-file parsing and background-tool restrictions, SSRF address checks, research planning/reporting, quote verification, hallucinated-quote omission, search-snippet exclusion, saved-page evidence, research task integration, Git checkpoints, coding proposal/approval gating, protected paths, syntax validation, and a real pytest run in a temporary workspace, undo journal create/write/delete/move/settings restoration, env-file updates, the workspace path sandbox, OBS metadata, plugin loading, web HTML/RSS parsing, think-tag filtering, untrusted wrapping, prompt facts, and wake-word extraction.
 
 ## Environment limits
 
@@ -260,7 +296,7 @@ The working substitutes are Vosk for speech recognition and plain HTTP for web r
 
 Following the master plan:
 
-1. Start Phase 8: deep research and coding agents.
+1. Start Phase 9: browser automation and desktop control.
 2. Later: ChromaDB semantic memory, HUD, packaging.
 
 ## Safety notes
@@ -268,4 +304,5 @@ Following the master plan:
 - Never store passwords, API keys, or card numbers in notes or memory.
 - Keep `workspace/` for file operations; do not widen the path sandbox casually.
 - Dangerous capabilities should be CONFIRM or BLOCKED, never SAFE.
+- Agent files under `agents/` and coding security controls are protected from the coding agent.
 - `.env`, `data/`, and `workspace/` are gitignored.

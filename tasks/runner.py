@@ -5,9 +5,12 @@ import time
 from typing import Any, Callable
 
 from agent.orchestrator import Orchestrator
+from agents.loader import load_agent
 from brain.memory import Memory
 from brain.provider import ModelUnavailableError
 from config import settings
+from research.agent import ResearchAgent
+from research.store import PageStore
 from tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
@@ -23,12 +26,14 @@ class TaskRunner:
         on_event: TaskEventCallback | None = None,
         budget_seconds: float | None = None,
         retry_delay_seconds: float = 300.0,
+        research_factory: Callable[..., Any] | None = None,
     ) -> None:
         self.memory = memory
         self.registry = registry
         self.on_event = on_event
         self.budget_seconds = budget_seconds
         self.retry_delay_seconds = max(0.0, retry_delay_seconds)
+        self.research_factory = research_factory
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._cancel_event: threading.Event | None = None
@@ -44,10 +49,14 @@ class TaskRunner:
         thread = self._thread
         return thread is not None and thread.is_alive()
 
-    def start(self, prompt: str, session: str | None = None) -> int:
+    def start(self, prompt: str, session: str | None = None, agent: str | None = None) -> int:
         prompt = prompt.strip()
         if not prompt:
             raise ValueError("task cannot be empty")
+
+        spec = None
+        if agent:
+            spec = load_agent(agent, require_background=True)
 
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
@@ -63,6 +72,8 @@ class TaskRunner:
                 "steps": [],
                 "answer": "",
             }
+            if spec is not None:
+                checkpoint["agent"] = spec.name
             self._current_id = task_id
             self._cancel_event = cancel_event
             self._amendments = []
@@ -283,22 +294,39 @@ class TaskRunner:
             self._notify(task_id, event)
 
         try:
+            agent_spec = None
+            agent_name = str(checkpoint.get("agent") or "").strip()
+            if agent_name:
+                agent_spec = load_agent(agent_name, require_background=True)
+            budget_minutes = max(1, settings.task_budget_minutes)
+            if agent_spec is not None:
+                budget_minutes = min(budget_minutes, agent_spec.max_minutes)
             budget = (
                 self.budget_seconds
                 if self.budget_seconds is not None
-                else max(1, settings.task_budget_minutes) * 60
+                else budget_minutes * 60
             )
             deadline = time.monotonic() + budget
             resume_state = resume
             while True:
                 remaining = max(0.0, deadline - time.monotonic())
                 try:
-                    orchestrator = Orchestrator(
-                        self.memory,
-                        self.registry,
-                        max_seconds=remaining,
-                    )
-                    answer = orchestrator.run(
+                    if agent_spec is not None:
+                        if self.research_factory is not None:
+                            worker = self.research_factory(agent_spec, remaining)
+                        else:
+                            worker = ResearchAgent(
+                                agent_spec,
+                                store=PageStore(settings.research_dir),
+                                max_seconds=remaining,
+                            )
+                    else:
+                        worker = Orchestrator(
+                            self.memory,
+                            self.registry,
+                            max_seconds=remaining,
+                        )
+                    answer = worker.run(
                         prompt,
                         session=session,
                         event_callback=handle,
@@ -308,10 +336,10 @@ class TaskRunner:
                     if self._writeup_requested.is_set():
                         self._complete_writeup(task_id, checkpoint)
                         return
-                    status = orchestrator.observer.task_status
+                    status = worker.observer.task_status
                     if status == "done" and any(
                         item.status == "unverified"
-                        for item in orchestrator.observer.observations
+                        for item in worker.observer.observations
                     ):
                         status = "unverified"
                     if status not in {

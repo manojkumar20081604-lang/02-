@@ -7,8 +7,11 @@ from rich.panel import Panel
 from rich.prompt import Prompt
 
 from agent.orchestrator import Orchestrator
+from agents.loader import load_agent
 from brain import llm
 from brain.memory import Memory
+from coding.agent import CodingService
+from coding.tools import coding_tools
 from config import settings
 from tools.browser import browser_tools
 from tools.files import file_tools, undo_tools
@@ -40,6 +43,16 @@ def build_agent(confirmer=cli_confirm) -> tuple[Orchestrator, Memory]:
             "marked %s interrupted background task(s)", interrupted
         )
 
+    coder_instructions = ""
+    try:
+        coder_instructions = load_agent("coder").instructions
+    except (OSError, ValueError) as exc:
+        logging.getLogger(__name__).warning("coder agent file unavailable: %s", exc)
+    coding_service = CodingService(
+        settings.coding_dir,
+        instructions=coder_instructions,
+    )
+
     registry = ToolRegistry(
         tools=[
             *system_tools(),
@@ -50,6 +63,7 @@ def build_agent(confirmer=cli_confirm) -> tuple[Orchestrator, Memory]:
             *web_tools(),
             *obs_tools(),
             *routine_tools(memory),
+            *coding_tools(coding_service),
         ],
         confirmer=confirmer,
         log_action=memory.log_action,

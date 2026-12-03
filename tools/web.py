@@ -1,7 +1,10 @@
+import ipaddress
 import re
+import socket
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from html.parser import HTMLParser
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import quote_plus, urljoin, urlparse
 
 import httpx
 
@@ -14,6 +17,25 @@ USER_AGENT = (
 )
 TIMEOUT = 20.0
 SKIP_TAGS = {"script", "style", "noscript", "svg", "template"}
+MAX_REDIRECTS = 5
+REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+
+
+@dataclass(frozen=True)
+class FetchedPage:
+    requested_url: str
+    url: str
+    title: str
+    text: str
+    content_type: str
+
+
+@dataclass(frozen=True)
+class SearchResult:
+    title: str
+    url: str
+    snippet: str
+
 
 
 class _PageText(HTMLParser):
@@ -69,26 +91,79 @@ def _validate_url(url: str) -> str:
     parsed = urlparse(cleaned)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ValueError("URL must start with http:// or https://")
+    if parsed.username or parsed.password:
+        raise ValueError("URLs with credentials are not allowed")
+    return cleaned
+
+
+def _public_address(address: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_global
+
+
+def validate_public_url(url: str) -> str:
+    cleaned = _validate_url(url)
+    parsed = urlparse(cleaned)
+    host = parsed.hostname
+    if not host:
+        raise ValueError("URL has no host")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+
+    if address is not None:
+        if not _public_address(str(address)):
+            raise ValueError("URL points to a private or non-public address")
+        return cleaned
+
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError(f"Could not resolve host: {host}") from exc
+    addresses = {info[4][0] for info in infos if info[4]}
+    if not addresses:
+        raise ValueError(f"Could not resolve host: {host}")
+    if any(not _public_address(item) for item in addresses):
+        raise ValueError("URL resolves to a private or non-public address")
     return cleaned
 
 
 def _fetch(url: str) -> httpx.Response:
+    current = _validate_url(url)
     try:
-        response = httpx.get(
-            url,
-            follow_redirects=True,
-            timeout=TIMEOUT,
-            headers={"User-Agent": USER_AGENT},
-        )
-        response.raise_for_status()
+        for _ in range(MAX_REDIRECTS + 1):
+            validate_public_url(current)
+            response = httpx.get(
+                current,
+                follow_redirects=False,
+                timeout=TIMEOUT,
+                headers={"User-Agent": USER_AGENT},
+            )
+            if response.status_code in REDIRECT_STATUSES:
+                location = response.headers.get("location")
+                if not location:
+                    raise RuntimeError("Redirect had no destination")
+                current = urljoin(current, location)
+                continue
+            response.raise_for_status()
+            return response
     except httpx.HTTPError as exc:
         raise RuntimeError(f"Could not fetch {url}: {exc}") from exc
-    return response
+    raise RuntimeError(f"Could not fetch {url}: too many redirects")
 
 
-def read_web_page(url: str, max_chars: int = 8000) -> ToolResult:
-    cleaned = _validate_url(url)
-    response = _fetch(cleaned)
+def _extract_page(
+    requested_url: str,
+    response: httpx.Response,
+    max_chars: int,
+) -> FetchedPage:
     content_type = response.headers.get("content-type", "").lower()
 
     if "text/plain" in content_type:
@@ -106,17 +181,34 @@ def read_web_page(url: str, max_chars: int = 8000) -> ToolResult:
     if not text:
         raise RuntimeError("The page had no readable text.")
 
-    limit = max(500, min(int(max_chars), 20000))
+    limit = max(500, min(int(max_chars), 100_000))
     truncated = len(text) > limit
     body = text[:limit] + ("\n...[truncated]" if truncated else "")
-    page = f"Title: {title or '(untitled)'}\nURL: {response.url}\n\n{body}"
-    return ToolResult(
-        ResultStatus.DONE,
-        wrap_untrusted(f"web page {response.url}", page),
+    return FetchedPage(
+        requested_url=requested_url,
+        url=str(response.url),
+        title=title,
+        text=body,
+        content_type=content_type,
     )
 
 
-def web_search(query: str, limit: int = 5) -> ToolResult:
+def fetch_page_text(url: str, max_chars: int = 50_000) -> FetchedPage:
+    cleaned = _validate_url(url)
+    return _extract_page(cleaned, _fetch(cleaned), max_chars)
+
+
+def read_web_page(url: str, max_chars: int = 8000) -> ToolResult:
+    cleaned = _validate_url(url)
+    page = _extract_page(cleaned, _fetch(cleaned), max_chars)
+    body = f"Title: {page.title or '(untitled)'}\nURL: {page.url}\n\n{page.text}"
+    return ToolResult(
+        ResultStatus.DONE,
+        wrap_untrusted(f"web page {page.url}", body),
+    )
+
+
+def search_results(query: str, limit: int = 5) -> list[SearchResult]:
     cleaned = query.strip()
     if not cleaned:
         raise ValueError("Query must not be empty.")
@@ -131,16 +223,25 @@ def web_search(query: str, limit: int = 5) -> ToolResult:
         raise RuntimeError("Search returned unreadable results.") from exc
 
     items = root.findall("./channel/item")[:count]
-    if not items:
-        return ToolResult(ResultStatus.DONE, f"No results for: {cleaned}")
-
-    lines = [f"Search results for: {cleaned}"]
-    for index, item in enumerate(items, 1):
+    results = []
+    for item in items:
         title = (item.findtext("title") or "").strip()
         link = (item.findtext("link") or "").strip()
         description = re.sub(r"<[^>]+>", "", item.findtext("description") or "")
         description = re.sub(r"\s+", " ", description).strip()
-        lines.append(f"{index}. {title}\n   {link}\n   {description}")
+        results.append(SearchResult(title, link, description))
+    return results
+
+
+def web_search(query: str, limit: int = 5) -> ToolResult:
+    cleaned = query.strip()
+    results = search_results(cleaned, limit)
+    if not results:
+        return ToolResult(ResultStatus.DONE, f"No results for: {cleaned}")
+
+    lines = [f"Search results for: {cleaned}"]
+    for index, result in enumerate(results, 1):
+        lines.append(f"{index}. {result.title}\n   {result.url}\n   {result.snippet}")
 
     return ToolResult(
         ResultStatus.DONE,
@@ -165,7 +266,7 @@ def web_tools() -> list[Tool]:
                     },
                     "max_chars": {
                         "type": "integer",
-                        "description": "Maximum characters to return (500-20000).",
+                        "description": "Maximum characters to return (500-100000).",
                     },
                 },
                 "required": ["url"],

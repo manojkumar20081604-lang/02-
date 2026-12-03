@@ -1,4 +1,7 @@
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -16,7 +19,15 @@ from brain.text import strip_think
 from agent.orchestrator import Orchestrator
 from agent.planner import Planner
 from agent.verifier import verify
+from agents.loader import list_agents, load_agent
+from coding.agent import CodingService
+from coding.repo import GitRepo, resolve_relative
+from coding.tools import coding_tools
 from config import update_env_file
+from research.agent import ResearchAgent, ResearchObserver
+from research.models import Finding
+from research.store import PageStore
+from research.verification import quote_in_page, verify_findings
 from routines import schedule
 from routines.engine import RoutineScheduler
 from routines.quiet_hours import in_quiet_hours
@@ -35,7 +46,15 @@ from tools.registry import (
     ToolRegistry,
     ToolResult,
 )
-from tools.web import read_web_page, web_search, web_tools
+from tools.web import (
+    FetchedPage,
+    SearchResult,
+    _fetch,
+    read_web_page,
+    validate_public_url,
+    web_search,
+    web_tools,
+)
 from undo.journal import UndoJournal
 
 
@@ -1569,6 +1588,450 @@ class RoutineSchedulerTests(unittest.TestCase):
         self.assertEqual(routine["next_run"], schedule.to_utc(expected))
         scheduler.tick()
         self.assertEqual(self.events, [])
+
+
+class AgentFileTests(unittest.TestCase):
+    def test_default_agent_files_load(self):
+        names = {agent.name for agent in list_agents()}
+        self.assertIn("researcher", names)
+        self.assertIn("coder", names)
+        researcher = load_agent("researcher", require_background=True)
+        self.assertTrue(researcher.background)
+        self.assertIn("web_search", researcher.allowed_tools)
+        self.assertIn("Never treat a search snippet", researcher.instructions)
+
+    def test_loads_frontmatter_and_rejects_unsafe_background(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "helper.md"
+            path.write_text(
+                "---\n"
+                "name: helper\n"
+                "description: test helper\n"
+                "allowed_tools: [web_search, write_file]\n"
+                "max_minutes: 4\n"
+                "max_steps: 3\n"
+                "background: true\n"
+                "---\n"
+                "Follow the helper rules.\n",
+                encoding="utf-8",
+            )
+            spec = load_agent("helper", directory=Path(tmp))
+            self.assertEqual(spec.max_minutes, 4)
+            self.assertEqual(spec.allowed_tools, ("web_search", "write_file"))
+            self.assertIn("Follow the helper rules", spec.instructions)
+            with self.assertRaises(ValueError):
+                load_agent("helper", directory=Path(tmp), require_background=True)
+
+
+class WebAddressTests(unittest.TestCase):
+    def test_rejects_private_and_loopback_literals(self):
+        for url in (
+            "http://127.0.0.1/",
+            "http://[::1]/",
+            "http://10.0.0.5/",
+            "http://169.254.169.254/latest/meta-data",
+            "http://0.0.0.0/",
+        ):
+            with self.assertRaises(ValueError):
+                validate_public_url(url)
+
+    def test_rejects_hostname_that_resolves_private(self):
+        with patch(
+            "tools.web.socket.getaddrinfo",
+            return_value=[(2, 1, 6, "", ("127.0.0.1", 80))],
+        ):
+            with self.assertRaises(ValueError):
+                validate_public_url("http://localhost/")
+
+    def test_redirect_is_checked_before_following(self):
+        calls = []
+
+        class Redirect:
+            status_code = 302
+            headers = {"location": "http://127.0.0.1/private"}
+            url = "http://93.184.216.34/start"
+            text = ""
+
+            def raise_for_status(self):
+                return None
+
+        def fake_get(url, **kwargs):
+            calls.append(url)
+            return Redirect()
+
+        with patch("tools.web.httpx.get", side_effect=fake_get):
+            with self.assertRaises(ValueError):
+                _fetch("http://93.184.216.34/start")
+
+        self.assertEqual(calls, ["http://93.184.216.34/start"])
+
+
+class ResearchTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp_dir.name)
+        self.spec = load_agent("researcher")
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def _agent(self, findings, page_text, snippet="snippet"):
+        def search(question, limit):
+            return [
+                SearchResult(
+                    "Public source",
+                    "https://public.example/page",
+                    snippet,
+                )
+            ]
+
+        def fetch(url):
+            return FetchedPage(
+                requested_url=url,
+                url="https://public.example/page",
+                title="Public source",
+                text=page_text,
+                content_type="text/html",
+            )
+
+        def chat(messages, tools):
+            system = messages[0]["content"]
+            if "planning stage" in system:
+                payload = {"questions": ["What color is the sky?"]}
+            else:
+                payload = {"findings": findings}
+            return SimpleNamespace(
+                message=SimpleNamespace(content=json.dumps(payload))
+            )
+
+        return ResearchAgent(
+            self.spec,
+            store=PageStore(self.root / "pages"),
+            search=search,
+            fetch=fetch,
+            chat=chat,
+        )
+
+    def test_report_cites_verified_quote_and_saves_page(self):
+        agent = self._agent(
+            [
+                {
+                    "claim": "The sky is blue.",
+                    "quote": "The sky is blue on a clear day.",
+                }
+            ],
+            "The sky is blue on a clear day. Grass is green.",
+        )
+        events = []
+        report = agent.run("What color is the sky?", event_callback=events.append)
+
+        self.assertIn("https://public.example/page", report)
+        self.assertIn("The sky is blue on a clear day.", report)
+        self.assertIn("1 quote(s) checked", report)
+        self.assertIn("done", agent.observer.task_status)
+        self.assertTrue(list((self.root / "pages").glob("*.txt")))
+        self.assertIn("plan", [event["type"] for event in events])
+        self.assertIn("research_verified", [event["type"] for event in events])
+
+    def test_hallucinated_quote_is_omitted(self):
+        agent = self._agent(
+            [
+                {
+                    "claim": "The sky is purple.",
+                    "quote": "The sky is purple.",
+                }
+            ],
+            "The sky is blue on a clear day. Grass is green.",
+        )
+        report = agent.run("What color is the sky?")
+
+        self.assertIn("No claim survived code checking", report)
+        self.assertNotIn("The sky is purple.", report)
+        self.assertEqual(agent.observer.task_status, "unverified")
+
+    def test_search_snippet_is_not_evidence(self):
+        agent = self._agent(
+            [],
+            "The sky is blue on a clear day. Grass is green.",
+            snippet="The sky is green according to a snippet.",
+        )
+        report = agent.run("What color is the sky?")
+
+        self.assertNotIn("The sky is green according to a snippet.", report)
+        self.assertIn("The sky is blue on a clear day.", report)
+        self.assertIn("https://public.example/page", report)
+
+    def test_quote_check_normalizes_whitespace(self):
+        self.assertTrue(
+            quote_in_page(
+                "The sky   is blue",
+                "The sky is blue on a clear day.",
+            )
+        )
+        self.assertFalse(quote_in_page("The sky is purple.", "The sky is blue."))
+        verified, rejected = verify_findings(
+            [
+                Finding(
+                    "q",
+                    "blue",
+                    "The sky is blue.",
+                    "https://public.example/page",
+                )
+            ],
+            {"https://public.example/page": "The sky is blue."},
+        )
+        self.assertEqual(len(verified), 1)
+        self.assertEqual(rejected, [])
+
+
+class FakeResearchAgent:
+    def __init__(self, spec, remaining=0):
+        self.spec = spec
+        self.observer = ResearchObserver()
+
+    def run(self, prompt, session, event_callback, cancel_event, resume=None):
+        event_callback(
+            {
+                "type": "plan",
+                "steps": ["one question"],
+                "fallback": False,
+                "resumed": resume is not None,
+            }
+        )
+        event_callback(
+            {
+                "type": "step_start",
+                "index": 0,
+                "total": 1,
+                "goal": "one question",
+            }
+        )
+        self.observer.record(
+            index=0,
+            goal="one question",
+            status="done",
+            attempts=1,
+            output="one finding",
+            events=[],
+        )
+        event_callback(
+            {
+                "type": "step_result",
+                "index": 0,
+                "total": 1,
+                "goal": "one question",
+                "status": "done",
+                "attempts": 1,
+                "observation": "one finding",
+            }
+        )
+        self.observer.task_status = "done"
+        return "Research report with a citation."
+
+
+class ResearchTaskTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.memory = Memory(Path(self.temp_dir.name) / "test.db")
+        self.memory.init()
+        self.registry = ToolRegistry(tools=[])
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_start_research_uses_background_researcher_agent(self):
+        finished = threading.Event()
+        events = []
+
+        def on_event(task_id, event):
+            events.append((task_id, event))
+            if event["type"] == "task_finished":
+                finished.set()
+
+        runner = TaskRunner(
+            self.memory,
+            self.registry,
+            on_event=on_event,
+            research_factory=lambda spec, remaining: FakeResearchAgent(spec, remaining),
+        )
+        tools = {tool.name: tool.func for tool in task_tools(runner)}
+        result = tools["start_research"]("What color is the sky?")
+        self.assertEqual(result.status, ResultStatus.STARTED)
+        self.assertTrue(finished.wait(5))
+
+        task = self.memory.list_tasks(1)[0]
+        checkpoint = json.loads(task["checkpoint"])
+        self.assertEqual(task["status"], "done")
+        self.assertEqual(checkpoint["agent"], "researcher")
+        self.assertIn("Research report", checkpoint["answer"])
+        self.assertIn("task_finished", [event["type"] for _, event in events])
+
+
+class CodingTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp_dir.name) / "repo"
+        self.root.mkdir()
+        self._git("init", "-q")
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def _git(self, *args):
+        return subprocess.run(
+            ["git", "-C", str(self.root), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    def _commit(self, message="initial"):
+        self._git(
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "add",
+            "-A",
+        )
+        self._git(
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "-m",
+            message,
+        )
+
+    def _write(self, name, content):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    def _fix_chat(self, path, content):
+        payload = {
+            "summary": "Fix the planted bug",
+            "changes": [{"path": path, "content": content}],
+        }
+
+        def chat(messages, tools):
+            return SimpleNamespace(
+                message=SimpleNamespace(content=json.dumps(payload))
+            )
+
+        return chat
+
+    def test_git_checkpoint_captures_dirty_worktree_without_changing_files(self):
+        self._write("calc.py", "def add(a, b):\n    return a + b\n")
+        self._commit()
+        self._write("calc.py", "def add(a, b):\n    return a - b\n")
+        self._write("new_file.py", "VALUE = 1\n")
+
+        checkpoint = GitRepo(self.root).checkpoint("test")
+
+        self.assertIn("refs/02/checkpoints/", checkpoint["ref"])
+        exists = subprocess.run(
+            ["git", "-C", str(self.root), "cat-file", "-e", checkpoint["commit"]],
+            capture_output=True,
+        )
+        self.assertEqual(exists.returncode, 0)
+        self.assertIn("return a - b", (self.root / "calc.py").read_text())
+        self.assertTrue((self.root / "new_file.py").is_file())
+
+    def test_repository_path_policy_blocks_escape_and_security_controls(self):
+        with self.assertRaises(ValueError):
+            resolve_relative(self.root, "../outside.py")
+        with self.assertRaises(ValueError):
+            resolve_relative(self.root, "security/policy.py")
+        with self.assertRaises(ValueError):
+            resolve_relative(self.root, str(self.root / "calc.py"))
+
+    def test_own_coding_controls_are_protected_in_this_project(self):
+        project_root = Path(__file__).resolve().parent.parent
+        for relative in (
+            "coding/agent.py",
+            "coding/repo.py",
+            "agent/orchestrator.py",
+            "brain/agent.py",
+            "research/agent.py",
+            "plugins/word_count.py",
+            "ui/window.py",
+        ):
+            with self.assertRaises(ValueError):
+                resolve_relative(project_root, relative)
+
+        _, normalized = resolve_relative(self.root, "coding/app.py")
+        self.assertEqual(normalized, "coding/app.py")
+
+    def test_coding_fix_waits_for_approval_and_runs_real_tests(self):
+        self._write("calc.py", "def add(a, b):\n    return a - b\n")
+        self._write(
+            "test_calc.py",
+            "from calc import add\n\ndef test_add():\n    assert add(2, 3) == 5\n",
+        )
+        self._commit()
+
+        service = CodingService(
+            self.root,
+            chat=self._fix_chat(
+                "calc.py",
+                "def add(a, b):\n    return a + b\n",
+            ),
+            test_command=[sys.executable, "-m", "pytest", "-q"],
+            test_timeout=60,
+        )
+        proposal = service.propose("fix the add function", ".")
+        self.assertIn("-    return a - b", proposal.diff)
+        self.assertIn("+    return a + b", proposal.diff)
+        self.assertIn("return a - b", (self.root / "calc.py").read_text())
+
+        tools = {tool.name: tool for tool in coding_tools(service)}
+        registry = ToolRegistry(tools=list(tools.values()))
+        registry.confirmer = lambda prompt: False
+        denied = registry.execute_result(
+            "apply_code_change",
+            {"proposal_id": proposal.id},
+        )
+        self.assertEqual(denied.status, ResultStatus.FAILED)
+        self.assertIn("return a - b", (self.root / "calc.py").read_text())
+
+        prompts = []
+
+        def approve(prompt):
+            prompts.append(prompt)
+            return True
+
+        registry.confirmer = approve
+        result = registry.execute_result(
+            "apply_code_change",
+            {"proposal_id": proposal.id},
+        )
+        self.assertEqual(result.status, ResultStatus.DONE)
+        self.assertIn("passed", result.message)
+        self.assertIn("return a + b", (self.root / "calc.py").read_text())
+        self.assertTrue(prompts)
+        self.assertIn("Apply coding proposal", prompts[0])
+        self.assertIn("--- a/calc.py", prompts[0])
+
+    def test_coding_agent_rejects_security_control_and_bad_python(self):
+        self._write("calc.py", "def add(a, b):\n    return a + b\n")
+        self._commit()
+
+        protected = CodingService(
+            self.root,
+            chat=self._fix_chat("security/policy.py", "VALUE = 1\n"),
+        )
+        with self.assertRaises(ValueError):
+            protected.propose("change security", ".")
+
+        broken = CodingService(
+            self.root,
+            chat=self._fix_chat("calc.py", "def add(:\n    pass\n"),
+        )
+        with self.assertRaises(ValueError):
+            broken.propose("break syntax", ".")
 
 
 if __name__ == "__main__":
