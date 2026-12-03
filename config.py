@@ -94,6 +94,8 @@ class Settings:
     theme_color: str = _env_color("THEME_COLOR", "#4da3ff")
     reduce_motion: bool = _env_bool("REDUCE_MOTION", False)
     hud_hotkey: str = os.getenv("HUD_HOTKEY", "Ctrl+Alt+H").strip() or "Ctrl+Alt+H"
+    auto_start: bool = _env_bool("AUTO_START", False)
+    emergency_stop_hotkey: str = os.getenv("EMERGENCY_STOP_HOTKEY", "Ctrl+Alt+E").strip() or "Ctrl+Alt+E"
     max_steps: int = int(os.getenv("MAX_STEPS", "8"))
     planner_enabled: bool = _env_bool("PLANNER_ENABLED", True)
     max_plan_steps: int = int(os.getenv("MAX_PLAN_STEPS", "10"))

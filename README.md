@@ -42,7 +42,9 @@ Done:
 - Speech output with pyttsx3, including think-tag and emoji cleanup
 - Plugin loader: drop a `.py` file into `plugins/` to add tools
 - Optional OBS control with confirmations
-- 128 pytest tests passing
+- Windows auto-start via `AUTO_START` (toggle in Settings)
+- Global emergency-stop hotkey (`EMERGENCY_STOP_HOTKEY`, default `Ctrl+Alt+E`) that stops the current agent run
+- 132 pytest tests passing
 
 Not built yet:
 
@@ -222,7 +224,10 @@ ui/
   clipboard.py          clipboard preview and Translate/Summarise/Explain/Fix actions
   metrics.py            CPU, RAM, and NVIDIA GPU sampling
   hotkey.py             global hotkey parsing and Windows registration
+  win_hotkey.py         global hotkey registration on Windows
   text_actions.py       prompt templates for clipboard actions
+  autostart.py          Windows Run-key auto-start registration
+  emergency.py          emergency-stop manager
   settings.py           settings form that updates .env
   tasks.py              background task list, cancel, resume, and result viewer
   routines.py           scheduled routine list and deletion
@@ -344,12 +349,13 @@ The working substitutes are Vosk for speech recognition, plain HTTP for web read
 Following the master plan:
 
 1. Start Phase 12: packaging, installer, and startup option.
-2. Later: ChromaDB semantic memory if recall quality becomes poor.
+2. Later: optional phone dashboard and ChromaDB semantic memory if recall quality becomes poor.
 
 ## Safety notes
 
 - Never store passwords, API keys, or card numbers in notes or memory.
 - Clipboard text can contain private information; review it before using the Clipboard helper.
+- The emergency-stop hotkey stops the current agent run; it does not stop already-running voice input mid-utterance.
 - Keep `BROWSER_ALLOWED_SITES` narrow; approved domains can contain sensitive sessions.
 - Browser form filling never submits automatically and refuses sensitive fields, but still review every confirmation.
 - Keep `workspace/` for file operations; do not widen the path sandbox casually.

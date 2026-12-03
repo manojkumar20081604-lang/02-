@@ -24,6 +24,7 @@ from config import settings
 from routines.engine import RoutineScheduler
 from tasks.runner import TaskRunner
 from tasks.tools import task_tools
+from ui.emergency import EmergencyStopManager
 from ui.routines import RoutinesDialog
 from ui.settings import SettingsDialog
 from ui.tasks import TasksDialog
@@ -209,6 +210,7 @@ class ChatWindow(QWidget):
         self.voice_worker: VoiceWorker | None = None
         self.hud = None
         self._state = "idle"
+        self.emergency = EmergencyStopManager()
         self.setAccessibleName(f"{settings.assistant_name} chat")
 
         self.bridge = ConfirmationBridge()
@@ -652,6 +654,19 @@ class ChatWindow(QWidget):
         self.stop_button.setEnabled(False)
         self.status.setText("Stopping...")
 
+    def emergency_stop(self) -> None:
+        if self.worker is not None:
+            self.emergency.register(self.worker.cancel_event)
+            self.emergency.trigger()
+            self.worker.stop()
+            self.stop_button.setEnabled(False)
+        self.voice_worker = None
+        self.listen_button.setEnabled(True)
+        self.send_button.setEnabled(self.worker is None)
+        self.status.setText("Emergency stop")
+        self.append_activity("[emergency stop]", "#eb5757")
+        self.set_assistant_state("idle")
+
     def start_listening(self) -> None:
         if self.voice_worker is not None or self.worker is not None:
             return
@@ -771,15 +786,20 @@ def run_ui(agent, pet: bool = False, hud: bool = False) -> int:
     else:
         app.setQuitOnLastWindowClosed(not pet)
 
-    try:
-        from ui.win_hotkey import GlobalHotkey
+        try:
+            from ui.win_hotkey import GlobalHotkey
 
-        hotkey = GlobalHotkey(settings.hud_hotkey, window)
-        hotkey.activated.connect(window.toggle_visibility)
-        app.assistant_hotkey = hotkey
-        app.aboutToQuit.connect(hotkey.close)
-    except Exception as exc:
-        window.status.setText(f"Hotkey unavailable: {exc}")
+            hotkey = GlobalHotkey(settings.hud_hotkey, window)
+            hotkey.activated.connect(window.toggle_visibility)
+            app.assistant_hotkey = hotkey
+            app.aboutToQuit.connect(hotkey.close)
+
+            emergency = GlobalHotkey(settings.emergency_stop_hotkey, window.emergency_stop)
+            emergency.activated.connect(window.emergency_stop)
+            app.assistant_emergency_hotkey = emergency
+            app.aboutToQuit.connect(emergency.close)
+        except Exception as exc:
+            window.status.setText(f"Hotkey unavailable: {exc}")
 
     QTimer.singleShot(500, window._resume_next_interrupted)
     return app.exec()

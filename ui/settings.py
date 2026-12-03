@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 
 from config import ENV_PATH, settings, update_env_file, valid_hex_color
 from routines.quiet_hours import parse_hhmm
+from ui.autostart import disable_auto_start, enable_auto_start, is_auto_start_enabled
 from ui.hotkey import parse_hotkey
 from undo.journal import UndoJournal
 
@@ -88,6 +89,9 @@ class SettingsDialog(QDialog):
         form.addRow("Browser mode", self.browser_headless)
         self.browser_path = QLineEdit(settings.browser_path)
         form.addRow("Browser path (optional)", self.browser_path)
+        self.auto_start = QCheckBox("Start 02 with Windows")
+        self.auto_start.setChecked(settings.auto_start)
+        form.addRow("Auto-start", self.auto_start)
         self.theme_color = QLineEdit(settings.theme_color)
         form.addRow("Accent color (hex)", self.theme_color)
         self.reduce_motion = QCheckBox("Reduce motion")
@@ -130,6 +134,7 @@ class SettingsDialog(QDialog):
         quiet_end = self.quiet_hours_end.text().strip()
         browser_allowed_sites = self.browser_allowed_sites.text().strip()
         browser_path = self.browser_path.text().strip()
+        auto_start = self.auto_start.isChecked()
         theme_color = self.theme_color.text().strip()
         hud_hotkey = self.hud_hotkey.text().strip()
 
@@ -190,6 +195,7 @@ class SettingsDialog(QDialog):
                     "true" if self.browser_headless.isChecked() else "false"
                 ),
                 "BROWSER_PATH": browser_path,
+                "AUTO_START": "true" if auto_start else "false",
                 "THEME_COLOR": theme_color,
                 "REDUCE_MOTION": (
                     "true" if self.reduce_motion.isChecked() else "false"
@@ -197,6 +203,17 @@ class SettingsDialog(QDialog):
                 "HUD_HOTKEY": hud_hotkey,
             },
         )
+        try:
+            if auto_start:
+                enable_auto_start()
+            else:
+                disable_auto_start()
+        except OSError as exc:
+            QMessageBox.warning(
+                self,
+                "Auto-start",
+                f"Could not update Windows auto-start: {exc}",
+            )
         after = ENV_PATH.read_bytes()
         if after != before:
             journal = UndoJournal(settings.db_path)

@@ -65,6 +65,13 @@ from tools.web import (
     web_search,
     web_tools,
 )
+from ui.autostart import (
+    disable_auto_start,
+    enable_auto_start,
+    is_auto_start_enabled,
+    VALUE_NAME,
+)
+from ui.emergency import EmergencyStopManager
 from ui.hotkey import parse_hotkey
 from ui.metrics import parse_gpu_line
 from ui.text_actions import clipboard_prompt
@@ -2358,6 +2365,105 @@ class PhaseTenTests(unittest.TestCase):
         self.assertIn("bullet points", prompt)
         with self.assertRaises(ValueError):
             clipboard_prompt("Summarise", " ")
+
+
+class FakeRegKey:
+    def __init__(self, values: dict) -> None:
+        self.values = values
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class FakeWinReg:
+    HKEY_CURRENT_USER = object()
+    KEY_READ = 1
+    KEY_SET_VALUE = 2
+    REG_SZ = 1
+
+    def __init__(self) -> None:
+        self.values = {}
+
+    def OpenKey(self, hive, subkey, reserved=0, access=0):
+        if subkey != "Software\\Microsoft\\Windows\\CurrentVersion\\Run":
+            raise FileNotFoundError(subkey)
+        return FakeRegKey(self.values)
+
+    def QueryValueEx(self, key, name):
+        if name not in key.values:
+            raise FileNotFoundError(name)
+        return key.values[name], self.REG_SZ
+
+    def SetValueEx(self, key, name, reserved, kind, value):
+        key.values[name] = value
+
+    def DeleteValue(self, key, name):
+        if name not in key.values:
+            raise FileNotFoundError(name)
+        del key.values[name]
+
+
+class AutoStartTests(unittest.TestCase):
+    def test_enable_disable_auto_start(self):
+        fake = FakeWinReg()
+        with patch("ui.autostart.winreg", fake):
+            self.assertFalse(is_auto_start_enabled())
+            self.assertNotIn(VALUE_NAME, fake.values)
+
+            enable_auto_start()
+            self.assertTrue(is_auto_start_enabled())
+            self.assertEqual(
+                fake.values[VALUE_NAME],
+                f'"{sys.executable}" "{Path(__file__).resolve().parent.parent / "main.py"}" --ui',
+            )
+
+            disable_auto_start()
+            self.assertFalse(is_auto_start_enabled())
+            self.assertNotIn(VALUE_NAME, fake.values)
+
+    def test_auto_start_missing_value_is_disabled(self):
+        fake = FakeWinReg()
+        with patch("ui.autostart.winreg", fake):
+            self.assertFalse(is_auto_start_enabled())
+
+    def test_auto_start_open_key_error_is_disabled(self):
+        class ExplodingReg:
+            HKEY_CURRENT_USER = object()
+            KEY_READ = 1
+            KEY_SET_VALUE = 2
+            REG_SZ = 1
+
+            def OpenKey(self, *args):
+                raise OSError("access denied")
+
+        with patch("ui.autostart.winreg", ExplodingReg()):
+            self.assertFalse(is_auto_start_enabled())
+            with self.assertRaises(RuntimeError):
+                enable_auto_start()
+            with self.assertRaises(RuntimeError):
+                disable_auto_start()
+
+
+class EmergencyStopManagerTests(unittest.TestCase):
+    def test_register_trigger_and_clear(self):
+        manager = EmergencyStopManager()
+        self.assertFalse(manager.is_registered())
+        self.assertFalse(manager.trigger())
+
+        event = threading.Event()
+        manager.register(event)
+        self.assertTrue(manager.is_registered())
+
+        self.assertTrue(manager.trigger())
+        self.assertTrue(event.is_set())
+
+        event.clear()
+        manager.clear()
+        self.assertFalse(manager.is_registered())
+        self.assertFalse(manager.trigger())
 
 
 if __name__ == "__main__":
