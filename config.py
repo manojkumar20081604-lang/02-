@@ -1,6 +1,8 @@
+import importlib
 import os
 import sys
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -27,6 +29,214 @@ def user_data_dir() -> Path:
 
 ENV_PATH = (user_data_dir() / ".env") if is_frozen() else (ROOT / ".env")
 load_dotenv(ENV_PATH)
+
+
+# ---------------------------------------------------------------------------
+# Diagnostic helpers for frozen (PyInstaller) execution
+# ---------------------------------------------------------------------------
+
+def _resource_path(*parts: str) -> Path:
+    """Return the absolute path to a bundled resource."""
+    if is_frozen():
+        base = Path(sys._MEIPASS)
+    else:
+        base = ROOT
+    return base.joinpath(*parts)
+
+
+def diagnose_environment() -> list[dict[str, str]]:
+    """Run diagnostic checks and return a list of findings.
+
+    Each finding is a dict with keys: ``check``, ``status`` (ok/warn/error),
+    ``detail``. Callers can render this however they like (CLI, UI, log).
+    """
+    findings: list[dict[str, str]] = []
+
+    # Python version
+    findings.append(
+        {
+            "check": "python_version",
+            "status": "ok",
+            "detail": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+        }
+    )
+
+    # Frozen vs dev mode
+    findings.append(
+        {
+            "check": "frozen_mode",
+            "status": "ok" if is_frozen() else "info",
+            "detail": "frozen (PyInstaller)" if is_frozen() else "development mode",
+        }
+    )
+
+    # Executable path
+    findings.append(
+        {
+            "check": "executable",
+            "status": "ok",
+            "detail": str(sys.executable),
+        }
+    )
+
+    # Application root
+    try:
+        root = app_root()
+        findings.append(
+            {
+                "check": "app_root",
+                "status": "ok",
+                "detail": str(root),
+            }
+        )
+    except Exception as exc:  # noqa: BLE001
+        findings.append(
+            {
+                "check": "app_root",
+                "status": "error",
+                "detail": f"could not resolve: {exc}",
+            }
+        )
+
+    # User data dir
+    try:
+        data_dir = user_data_dir()
+        findings.append(
+            {
+                "check": "data_dir",
+                "status": "ok",
+                "detail": str(data_dir),
+            }
+        )
+    except Exception as exc:  # noqa: BLE001
+        findings.append(
+            {
+                "check": "data_dir",
+                "status": "error",
+                "detail": f"could not resolve: {exc}",
+            }
+        )
+
+    # Key assets
+    for asset_name in [
+        "brain/agent.py",
+        "brain/memory.py",
+        "brain/org_db.py",
+        "brain/semantic_memory.py",
+        "brain/text.py",
+        "config.py",
+        "main.py",
+        "tools/registry.py",
+        "tools/files.py",
+        "ui/window.py",
+        "ui/hud.py",
+        "ui/avatar.py",
+        "browser/controller.py",
+        "browser/service.py",
+    ]:
+        path = _resource_path(asset_name)
+        try:
+            exists = path.is_file()
+            findings.append(
+                {
+                    "check": f"asset:{asset_name}",
+                    "status": "ok" if exists else "error",
+                    "detail": str(path) if exists else "missing",
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            findings.append(
+                {
+                    "check": f"asset:{asset_name}",
+                    "status": "error",
+                    "detail": f"error checking: {exc}",
+                }
+            )
+
+    # Ollama reachability
+    try:
+        import httpx
+
+        host = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+        try:
+            resp = httpx.get(f"{host}/api/tags", timeout=2.0)
+            if resp.status_code == 200:
+                findings.append(
+                    {
+                        "check": "ollama",
+                        "status": "ok",
+                        "detail": f"reachable at {host}",
+                    }
+                )
+            else:
+                findings.append(
+                    {
+                        "check": "ollama",
+                        "status": "warn",
+                        "detail": f"unexpected status {resp.status_code} at {host}",
+                    }
+                )
+        except Exception as exc:
+            findings.append(
+                {
+                    "check": "ollama",
+                    "status": "warn",
+                    "detail": f"not reachable: {exc}",
+                }
+            )
+    except Exception:
+        findings.append(
+            {
+                "check": "ollama",
+                "status": "warn",
+                "detail": "httpx not available",
+            }
+        )
+
+    # Required Python packages
+    for pkg_name in ("pyautogui", "obsws_python", "httpx", "psutil", "pycaw", "pywin32", "websocket-client"):
+        try:
+            importlib.import_module(pkg_name)
+            findings.append(
+                {
+                    "check": f"package:{pkg_name}",
+                    "status": "ok",
+                    "detail": "installed",
+                }
+            )
+        except ImportError:
+            findings.append(
+                {
+                    "check": f"package:{pkg_name}",
+                    "status": "warn",
+                    "detail": "not installed",
+                }
+            )
+
+    return findings
+
+
+def format_diagnostic_report(findings: list[dict[str, str]]) -> str:
+    """Render diagnostic findings as a human-readable text report."""
+    lines: list[str] = []
+    lines.append("=" * 60)
+    lines.append(f"02 Diagnostic Report")
+    lines.append(f"Generated: {datetime.now(timezone.utc).isoformat()}")
+    lines.append("=" * 60)
+    for finding in findings:
+        status = finding["status"]
+        detail = finding["detail"]
+        check = finding["check"]
+        status_marker = {
+            "ok": "[OK]",
+            "warn": "[WARN]",
+            "error": "[ERROR]",
+            "info": "[INFO]",
+        }.get(status, "[?]")
+        lines.append(f"  [{status_marker}] {check}: {detail}")
+    lines.append("")
+    lines.append("=" * 60)
+    return "\n".join(lines)
 
 
 def _env_bool(name: str, default: bool) -> bool:

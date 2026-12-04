@@ -15,6 +15,7 @@ SolidCompression=yes
 OutputDir=installer\output
 OutputBaseFilename={#MyAppName}-setup-{#MyAppVersion}
 PrivilegesRequired=lowest
+ChangesEnvironment=yes
 
 [Files]
 Source: "dist\02\*"; DestDir: "{app}"; Flags: recursivesubdirs createallsubdirs
@@ -28,4 +29,12 @@ Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 Filename: "{app}\{#MyAppExeName}"; Description="Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
-Type: filesandordirs; Name: "{app}"
+; Do NOT delete user data. User data lives in %LOCALAPPDATA%\02, not in
+; {app}. Only remove the application files that Inno Setup installed.
+Type: files; Name: "{app}\{#MyAppExeName}"
+
+[Code]
+function InitializeSetup(): Boolean;
+begin
+  Result := True;
+end;

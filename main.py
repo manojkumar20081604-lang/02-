@@ -97,7 +97,6 @@ def build_agent(confirmer=cli_confirm) -> tuple[Orchestrator, Memory]:
     return Orchestrator(
         memory=memory,
         registry=registry,
-        tools=[*registry.tools, *memory_tools(memory)],
     ), memory
 
 
@@ -217,6 +216,9 @@ def main() -> None:
         "--phone-dashboard", action="store_true", help="start the phone dashboard server"
     )
     parser.add_argument("--avatar", action="store_true", help="show the avatar window")
+    parser.add_argument(
+        "--diagnose", action="store_true", help="run diagnostic checks and exit"
+    )
     parser.add_argument("--clear", action="store_true", help="clear session history first")
     args = parser.parse_args()
 
@@ -235,6 +237,13 @@ def main() -> None:
         )
 
     agent, memory = build_agent()
+
+    if args.diagnose:
+        from config import diagnose_environment, format_diagnostic_report
+
+        findings = diagnose_environment()
+        console.print(format_diagnostic_report(findings))
+        sys.exit(0)
 
     dashboard = None
     if settings.phone_dashboard_enabled or args.phone_dashboard:
@@ -264,9 +273,13 @@ def main() -> None:
             from ui.window import run_ui
         except ImportError as exc:
             console.print(f"[red]UI unavailable:[/red] {exc}")
-            console.print("Install it with: pip install PySide6")
-            sys.exit(1)
-        run_ui(agent, pet=args.pet, hud=args.hud, avatar=args.avatar, dashboard=dashboard)
+            console.print(
+                "[yellow]Falling back to CLI mode.[/yellow] Install PySide6 "
+                "for the desktop UI."
+            )
+            run_cli(agent, args.session, args.voice)
+        else:
+            run_ui(agent, pet=args.pet, hud=args.hud, avatar=args.avatar, dashboard=dashboard)
     else:
         run_cli(agent, args.session, args.voice)
 

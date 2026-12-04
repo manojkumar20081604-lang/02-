@@ -103,6 +103,7 @@ python main.py --hud
 python main.py --voice
 python main.py --session work
 python main.py --clear
+python main.py --diagnose
 ```
 
 If `python` opens the Microsoft Store, use `.venv\Scripts\python.exe main.py` instead.
@@ -468,6 +469,7 @@ Windows Application Control blocks several downloaded DLLs on this machine:
 
 - faster-whisper, ctranslate2, and PyAV fail with `WinError 4551`.
 - Playwright's greenlet DLL fails the same way.
+- PyInstaller's `pyinstaller.exe` (the build tool itself) may also be blocked by Windows Application Control/Device Guard on managed machines. If `pyinstaller.exe` or the built `02.exe` fails to run, this is why. Sign the executable with a code-signing certificate (see packaging section below) or add an exclusion in Windows Application Control.
 
 The working substitutes are Vosk for speech recognition, plain HTTP for web reading/search, and the Chrome DevTools Protocol over installed Edge/Chrome for approved-site browser automation. Desktop control uses `psutil`, `ctypes`, and small Win32 calls; volume uses `pycaw`, and brightness uses WMI.
 
