@@ -33,10 +33,13 @@ Done:
 - Routines for reminders, instructions, and background tasks, with once/daily/weekly/monthly/interval/idle/startup schedules, a Routines dialog, and quiet hours
 - Undo journal for workspace file create, write, delete, and move operations, plus settings changes
 - Floating always-on-top pet orb with drag, hide/show chat, and saved position
-- Avatar states for idle, listening, thinking, and speaking
+- Anime-style avatar window (transparent, always-on-top, draggable) with idle,
+  listening, thinking, speaking, working, confirming, success, error, cancelled,
+  sleeping, and offline states; hide/show hotkey and tray menu
 - Command-center HUD with CPU/RAM/GPU gauges, a transcript-style log, and task/routine panels with next-run times
 - System tray with chat, command center, clipboard helper, avatar, hide-all, and quit actions
-- Global show/hide hotkey (`HUD_HOTKEY`, default `Ctrl+Alt+H`), hex accent theme, and reduced-motion option
+- Global show/hide hotkey (`HUD_HOTKEY`, default `Ctrl+Alt+H`), avatar hotkey
+  (`AVATAR_HOTKEY`, default `Ctrl+Alt+A`), hex accent theme, and reduced-motion option
 - Clipboard helper that can translate, summarise, explain, or fix copied text
 - Voice input with Vosk, energy-based VAD, and the wake word "02"
 - Speech output with Kokoro-82M (82M parameter zero-shot TTS), OmniVoice (voice cloning), with pyttsx3 fallback
@@ -47,12 +50,11 @@ Done:
 - Optional semantic memory with ChromaDB or SQLite fallback
 - Optional phone dashboard with pairing key, rate-limited login, and expiring tokens
 - Release packaging: PyInstaller spec, icon generator, version resources, build script, and Inno Setup script
-- 147 pytest tests passing
+- 162 pytest tests passing
 
 Not built yet:
 
 - None remaining from the master plan
-- Semantic memory with ChromaDB
 
 ## Requirements
 
@@ -221,6 +223,7 @@ voice/
   speak.py              OmniVoice zero-shot TTS with pyttsx3 fallback
 ui/
   window.py             PySide6 chat, voice input, activity, memory dialog, Stop
+  avatar.py             anime-style avatar window (transparent, draggable)
   hud.py                command-center HUD with metrics, transcript, tasks, and routines
   pet.py                floating avatar with saved position and state colors
   tray.py               system tray menu and icon

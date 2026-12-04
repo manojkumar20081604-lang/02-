@@ -116,6 +116,8 @@ class HudWindow(QWidget):
         self.chat.transcript_event.connect(self.append_transcript)
         self.chat.assistant_state.connect(self.set_state)
         self.chat.events.event.connect(self.on_activity)
+        self.chat.task_events.event.connect(self.on_task_event)
+        self.chat.routine_events.event.connect(self.on_routine_event)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
@@ -173,16 +175,121 @@ class HudWindow(QWidget):
             return
         kind = event.get("type")
         name = str(event.get("name", "tool"))
-        if kind == "tool_start":
-            self.append_transcript("tool", f"-> {name}")
-        elif kind == "tool_result":
+        stamp = None
+        if kind == "plan":
+            steps = event.get("steps", [])
+            label = "fallback plan" if event.get("fallback") else "plan"
+            self.append_transcript("plan", f"{label}: {len(steps)} step(s)")
+            self.avatar.set_thinking("planning")
+        elif kind == "step_start":
+            index = int(event.get("index", 0)) + 1
+            total = event.get("total", "?")
+            goal = str(event.get("goal", ""))
+            self.append_transcript("step", f"[{index}/{total}] {goal}")
+            self.avatar.set_working(detail=goal[:60])
+        elif kind == "step_retry":
+            attempt = event.get("attempt", "?")
+            reason = str(event.get("reason", ""))
             self.append_transcript(
-                "result",
-                f"{name}: {event.get('status', 'done')} - "
-                f"{str(event.get('result', ''))[:240]}",
+                "step", f"retry {attempt}: {reason[:200]}"
             )
+            self.avatar.set_thinking(detail=f"retry {attempt}: {reason[:40]}")
+        elif kind == "step_result":
+            status = str(event.get("status", "done"))
+            observation = str(event.get("observation", ""))
+            if len(observation) > 240:
+                observation = f"{observation[:240]}..."
+            self.append_transcript("step", f"{index}: {status} — {observation}")
+            if status == "done":
+                self.avatar.set_working(detail=str(event.get("goal", ""))[:60])
+            elif status in ("unverified", "failed"):
+                self.avatar.set_error(detail=f"{name}: {observation[:40]}")
+            elif status == "ask":
+                self.avatar.set_confirming(detail=name)
+        elif kind == "tool_start":
+            arguments = str(event.get("arguments", {}))
+            if len(arguments) > 120:
+                arguments = f"{arguments[:120]}..."
+            self.append_transcript("tool", f"-> {name} {arguments}")
+            self.avatar.set_working(detail=name)
+        elif kind == "tool_result":
+            status = str(event.get("status", "done"))
+            result = str(event.get("result", ""))
+            if len(result) > 240:
+                result = f"{result[:240]}..."
+            self.append_transcript("result", f"{name}: {status} — {result}")
+            if status == "done":
+                self.avatar.set_working(detail=name)
+            elif status in ("unverified", "failed"):
+                self.avatar.set_error(detail=f"{name}: {result[:40]}")
+            elif status == "ask":
+                self.avatar.set_confirming(detail=name)
+        elif kind == "tool_skip":
+            self.append_transcript("tool", f"repeat skipped: {name}")
+            self.avatar.set_working(detail=name)
         elif kind == "cancelled":
             self.append_transcript("result", "Stopped by user.")
+            self.avatar.set_cancelled()
+        elif kind == "task_failed":
+            self.append_transcript("task", f"failed: {event.get('message', '')}")
+            self.avatar.set_error(detail=str(event.get("message", ""))[:60])
+        elif kind == "budget_exhausted":
+            completed = event.get("completed", 0)
+            self.append_transcript(
+                "task", f"time budget reached after {completed} step(s)"
+            )
+            self.avatar.set_idle()
+
+    def on_task_event(self, event: Any) -> None:
+        if not isinstance(event, dict):
+            return
+        kind = event.get("type")
+        task_id = event.get("task_id", "?")
+        if kind == "task_finished":
+            status = str(event.get("status", "done"))
+            answer = str(event.get("answer", ""))
+            if len(answer) > 200:
+                answer = f"{answer[:200]}..."
+            self.append_transcript("task", f"#{task_id} {status}: {answer}")
+            if status == "done":
+                self.avatar.set_success(detail=f"task #{task_id}")
+            elif status in ("failed", "budget", "cancelled"):
+                self.avatar.set_error(detail=f"task #{task_id}: {status}")
+            elif status == "paused":
+                self.avatar.set_idle()
+        elif kind == "step_start":
+            index = int(event.get("index", 0)) + 1
+            goal = str(event.get("goal", ""))
+            self.append_transcript("task", f"#{task_id} step {index}: {goal}")
+            self.avatar.set_working(detail=goal[:60])
+        elif kind == "step_result":
+            status = str(event.get("status", "done"))
+            observation = str(event.get("observation", ""))
+            if len(observation) > 160:
+                observation = f"{observation[:160]}..."
+            self.append_transcript(
+                "task", f"#{task_id} step {index}: {status} — {observation}"
+            )
+            if status in ("failed", "unverified"):
+                self.avatar.set_error(detail=f"task #{task_id}: {observation[:40]}")
+
+    def on_routine_event(self, event: Any) -> None:
+        if not isinstance(event, dict):
+            return
+        kind = event.get("type")
+        name = str(event.get("name", "routine"))
+        if kind == "routine_skipped":
+            self.append_transcript("routine", f"'{name}' skipped")
+            self.avatar.set_idle()
+        elif kind == "routine_error":
+            self.append_transcript(
+                "routine", f"error: {event.get('message', '')}"
+            )
+            self.avatar.set_error(detail=str(event.get("message", ""))[:60])
+        elif kind == "routine":
+            action = str(event.get("action", "routine"))
+            self.append_transcript("routine", f"'{name}' fired: {action}")
+            self.avatar.set_working(detail=f"routine: {action[:40]}")
 
     def set_state(self, state: str) -> None:
         colors = {

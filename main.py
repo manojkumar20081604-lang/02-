@@ -216,6 +216,7 @@ def main() -> None:
     parser.add_argument(
         "--phone-dashboard", action="store_true", help="start the phone dashboard server"
     )
+    parser.add_argument("--avatar", action="store_true", help="show the avatar window")
     parser.add_argument("--clear", action="store_true", help="clear session history first")
     args = parser.parse_args()
 
@@ -265,7 +266,7 @@ def main() -> None:
             console.print(f"[red]UI unavailable:[/red] {exc}")
             console.print("Install it with: pip install PySide6")
             sys.exit(1)
-        run_ui(agent, pet=args.pet, hud=args.hud, dashboard=dashboard)
+        run_ui(agent, pet=args.pet, hud=args.hud, avatar=args.avatar, dashboard=dashboard)
     else:
         run_cli(agent, args.session, args.voice)
 

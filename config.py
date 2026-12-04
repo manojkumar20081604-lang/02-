@@ -119,6 +119,8 @@ class Settings:
     hud_hotkey: str = os.getenv("HUD_HOTKEY", "Ctrl+Alt+H").strip() or "Ctrl+Alt+H"
     auto_start: bool = _env_bool("AUTO_START", False)
     emergency_stop_hotkey: str = os.getenv("EMERGENCY_STOP_HOTKEY", "Ctrl+Alt+E").strip() or "Ctrl+Alt+E"
+    avatar_enabled: bool = _env_bool("AVATAR_ENABLED", False)
+    avatar_hotkey: str = os.getenv("AVATAR_HOTKEY", "Ctrl+Alt+A").strip() or "Ctrl+Alt+A"
     max_steps: int = int(os.getenv("MAX_STEPS", "8"))
     planner_enabled: bool = _env_bool("PLANNER_ENABLED", True)
     max_plan_steps: int = int(os.getenv("MAX_PLAN_STEPS", "10"))

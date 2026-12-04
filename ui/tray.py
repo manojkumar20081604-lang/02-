@@ -48,6 +48,10 @@ class AssistantTray(QSystemTrayIcon):
         clipboard_action.triggered.connect(self.chat.open_clipboard)
         menu.addAction(clipboard_action)
 
+        avatar_action = QAction("Show / hide avatar", self)
+        avatar_action.triggered.connect(self.chat.toggle_avatar)
+        menu.addAction(avatar_action)
+
         pet_action = QAction("Show / hide pet", self)
         pet_action.triggered.connect(self._toggle_pet)
         menu.addAction(pet_action)
@@ -77,6 +81,8 @@ class AssistantTray(QSystemTrayIcon):
             self.pet.hide()
         if self.chat.hud is not None:
             self.chat.hud.hide()
+        if self.chat.avatar_window is not None:
+            self.chat.avatar_window.hide()
 
     def _activated(self, reason) -> None:
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:

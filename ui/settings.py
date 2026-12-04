@@ -111,6 +111,11 @@ class SettingsDialog(QDialog):
         form.addRow("Accessibility", self.reduce_motion)
         self.hud_hotkey = QLineEdit(settings.hud_hotkey)
         form.addRow("Show/hide hotkey", self.hud_hotkey)
+        self.avatar_enabled = QCheckBox("Show avatar window")
+        self.avatar_enabled.setChecked(settings.avatar_enabled)
+        form.addRow("Avatar", self.avatar_enabled)
+        self.avatar_hotkey = QLineEdit(settings.avatar_hotkey)
+        form.addRow("Avatar hotkey", self.avatar_hotkey)
 
         form.addRow("Data folder", _path_label(str(settings.data_dir)))
         form.addRow("Workspace folder", _path_label(str(settings.workspace_dir)))
@@ -165,6 +170,8 @@ class SettingsDialog(QDialog):
         phone_dashboard_port = self.phone_dashboard_port.value()
         theme_color = self.theme_color.text().strip()
         hud_hotkey = self.hud_hotkey.text().strip()
+        avatar_enabled = self.avatar_enabled.isChecked()
+        avatar_hotkey = self.avatar_hotkey.text().strip()
         kokoro_enabled = self.kokoro_enabled.isChecked()
         kokoro_voice = self.kokoro_voice.text().strip()
         kokoro_lang = self.kokoro_lang.text().strip()
@@ -189,6 +196,11 @@ class SettingsDialog(QDialog):
             parse_hotkey(hud_hotkey)
         except ValueError as exc:
             QMessageBox.warning(self, "Settings", f"Hotkey: {exc}")
+            return
+        try:
+            parse_hotkey(avatar_hotkey)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Settings", f"Avatar hotkey: {exc}")
             return
         try:
             parse_hhmm(quiet_start)
@@ -238,6 +250,8 @@ class SettingsDialog(QDialog):
                     "true" if self.reduce_motion.isChecked() else "false"
                 ),
                 "HUD_HOTKEY": hud_hotkey,
+                "AVATAR_ENABLED": "true" if avatar_enabled else "false",
+                "AVATAR_HOTKEY": avatar_hotkey,
                 "KOKORO_ENABLED": "true" if kokoro_enabled else "false",
                 "KOKORO_VOICE": kokoro_voice,
                 "KOKORO_LANG_CODE": kokoro_lang,

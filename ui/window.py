@@ -20,10 +20,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from brain.avatar import AvatarController
 from config import settings
 from routines.engine import RoutineScheduler
 from tasks.runner import TaskRunner
 from tasks.tools import task_tools
+from ui.avatar import AvatarWindow
 from ui.emergency import EmergencyStopManager
 from ui.routines import RoutinesDialog
 from ui.settings import SettingsDialog
@@ -211,6 +213,8 @@ class ChatWindow(QWidget):
         self.hud = None
         self._state = "idle"
         self.emergency = EmergencyStopManager()
+        self.avatar = AvatarController()
+        self.avatar_window: AvatarWindow | None = None
         self.setAccessibleName(f"{settings.assistant_name} chat")
 
         self.bridge = ConfirmationBridge()
@@ -356,11 +360,13 @@ class ChatWindow(QWidget):
             self.append_activity(f"[{stamp}] {label}: {len(steps)} step(s)", "#c9d1d9")
             for number, step in enumerate(steps, 1):
                 self.append_activity(f"  {number}. {step}", "#c9d1d9")
+            self.avatar.set_thinking(detail="planning")
         elif kind == "step_start":
             index = int(event.get("index", 0)) + 1
             total = event.get("total", "?")
             goal = str(event.get("goal", ""))
             self.append_activity(f"[{stamp}] step {index}/{total}: {goal}", "#4da3ff")
+            self.avatar.set_working(detail=goal[:60])
         elif kind == "step_retry":
             index = int(event.get("index", 0)) + 1
             attempt = event.get("attempt", "?")
@@ -371,6 +377,7 @@ class ChatWindow(QWidget):
                 f"   retry step {index} as attempt {attempt}: {reason}",
                 "#f2c94c",
             )
+            self.avatar.set_thinking(detail=f"retry {attempt}: {reason[:40]}")
         elif kind == "step_result":
             index = int(event.get("index", 0)) + 1
             status = str(event.get("status", "done"))
@@ -388,20 +395,22 @@ class ChatWindow(QWidget):
                 f"   step {index} {status}: {observation}",
                 colors.get(status, "#9aa7b8"),
             )
-        elif kind == "task_failed":
-            self.append_activity(
-                f"   task failed: {event.get('message', '')}", "#eb5757"
-            )
-        elif kind == "budget_exhausted":
-            completed = event.get("completed", 0)
-            self.append_activity(
-                f"   time budget reached after {completed} step(s)", "#f2c94c"
-            )
+            if status == "done":
+                self.avatar.set_working(detail=str(event.get("goal", ""))[:60])
+            elif status in ("unverified", "failed"):
+                self.avatar.set_error(detail=f"{name}: {observation[:40]}")
+                QTimer.singleShot(1500, self._avatar_clear_error)
+            elif status == "ask":
+                self.avatar.set_confirming(detail=name)
+            elif status == "cancelled":
+                self.avatar.set_cancelled()
+                QTimer.singleShot(1500, self._avatar_idle_if_cancelled)
         elif kind == "tool_start":
             arguments = str(event.get("arguments", {}))
             if len(arguments) > 240:
                 arguments = f"{arguments[:240]}..."
             self.append_activity(f"[{stamp}] -> {name} {arguments}", "#4da3ff")
+            self.avatar.set_working(detail=name)
         elif kind == "tool_result":
             status = str(event.get("status", "done"))
             result = str(event.get("result", ""))
@@ -418,13 +427,23 @@ class ChatWindow(QWidget):
                 f"   {status}: {result}",
                 colors.get(status, "#9aa7b8"),
             )
+            if status == "done":
+                self.avatar.set_working(detail=name)
+            elif status in ("unverified", "failed"):
+                self.avatar.set_error(detail=f"{name}: {result[:40]}")
+                QTimer.singleShot(1500, self._avatar_clear_error)
+            elif status == "ask":
+                self.avatar.set_confirming(detail=name)
+            elif status == "cancelled":
+                self.avatar.set_cancelled()
+                QTimer.singleShot(1500, self._avatar_idle_if_cancelled)
         elif kind == "tool_skip":
             self.append_activity(f"   repeat skipped: {name}", "#9aa7b8")
+            self.avatar.set_working(detail=name)
         elif kind == "cancelled":
             self.append_activity("   stopped by user", "#eb5757")
-
-    def _emit_task_event(self, task_id: int, event: dict) -> None:
-        self.task_events.event.emit((task_id, event))
+            self.avatar.set_cancelled()
+            QTimer.singleShot(1500, self._avatar_idle_if_cancelled)
 
     def _emit_routine_event(self, event: dict) -> None:
         self.routine_events.event.emit(event)
@@ -440,12 +459,15 @@ class ChatWindow(QWidget):
                 f"[{stamp}] routine '{name}' skipped: {event.get('reason', '')}",
                 "#f2c94c",
             )
+            self.avatar.set_idle()
             return
         if kind == "routine_error":
             self.append_activity(
                 f"[{stamp}] routine scheduler error: {event.get('message', '')}",
                 "#eb5757",
             )
+            self.avatar.set_error(detail=str(event.get("message", ""))[:60])
+            QTimer.singleShot(1500, self._avatar_clear_error)
             return
         if kind != "routine":
             return
@@ -458,6 +480,8 @@ class ChatWindow(QWidget):
             f"[{stamp}] routine '{name}' fired: {action}{suffix}",
             "#6fcf97",
         )
+        self.avatar.set_working(detail=f"routine: {action[:40]}")
+        QTimer.singleShot(1000, self._avatar_idle_if_working)
         if action == "reminder":
             self.append(settings.assistant_name, f"Reminder: {payload}")
             return
@@ -493,6 +517,12 @@ class ChatWindow(QWidget):
                 settings.assistant_name,
                 f"Background task #{task_id} {status}:\n{answer}",
             )
+            if status == "done":
+                self.avatar.set_success(detail=f"task #{task_id}")
+                QTimer.singleShot(1000, self._avatar_idle_if_success)
+            elif status in ("failed", "budget", "cancelled"):
+                self.avatar.set_error(detail=f"task #{task_id}: {status}")
+                QTimer.singleShot(1500, self._avatar_clear_error)
             if self.worker is None:
                 self.status.setText("Ready")
             if self.auto_resume:
@@ -526,6 +556,8 @@ class ChatWindow(QWidget):
                 f"   bg#{task_id} task failed: {event.get('message', '')}",
                 "#eb5757",
             )
+            self.avatar.set_error(detail=str(event.get("message", ""))[:60])
+            QTimer.singleShot(1500, self._avatar_clear_error)
         elif kind == "task_paused":
             retry_in = int(event.get("retry_in", 0))
             self.append_activity(
@@ -535,12 +567,14 @@ class ChatWindow(QWidget):
             )
             if self.worker is None:
                 self.status.setText(f"Background task #{task_id} paused")
+            self.avatar.set_idle()
         elif kind == "budget_exhausted":
             completed = event.get("completed", 0)
             self.append_activity(
                 f"   bg#{task_id} time budget reached after {completed} step(s)",
                 "#f2c94c",
             )
+            self.avatar.set_idle()
 
     def start_background(self) -> None:
         text = self.input.text().strip()
@@ -586,6 +620,19 @@ class ChatWindow(QWidget):
             self.open_hud()
             return
         self.hud.toggle()
+
+    def open_avatar(self) -> None:
+        if self.avatar_window is None:
+            self.avatar_window = AvatarWindow(self.avatar)
+        self.avatar_window.show()
+        self.avatar_window.raise_()
+        self.avatar_window.activateWindow()
+
+    def toggle_avatar(self) -> None:
+        if self.avatar_window is None:
+            self.open_avatar()
+            return
+        self.avatar_window.toggle()
 
     def open_clipboard(self) -> None:
         from ui.clipboard import ClipboardDialog
@@ -640,6 +687,7 @@ class ChatWindow(QWidget):
         self.stop_button.setEnabled(True)
         self.status.setText("Thinking...")
         self.set_assistant_state("thinking")
+        self.avatar.set_thinking(detail=text[:60])
 
         self.worker = AgentWorker(self.agent, text, self.session, self.events)
         self.worker.reply_ready.connect(self.on_reply)
@@ -653,6 +701,7 @@ class ChatWindow(QWidget):
         self.worker.stop()
         self.stop_button.setEnabled(False)
         self.status.setText("Stopping...")
+        self.avatar.set_cancelled()
 
     def emergency_stop(self) -> None:
         if self.worker is not None:
@@ -665,7 +714,8 @@ class ChatWindow(QWidget):
         self.send_button.setEnabled(self.worker is None)
         self.status.setText("Emergency stop")
         self.append_activity("[emergency stop]", "#eb5757")
-        self.set_assistant_state("idle")
+        self.avatar.set_cancelled()
+        QTimer.singleShot(1500, self._avatar_idle_if_cancelled)
 
     def start_listening(self) -> None:
         if self.voice_worker is not None or self.worker is not None:
@@ -679,6 +729,7 @@ class ChatWindow(QWidget):
             )
             return
         self.set_assistant_state("listening")
+        self.avatar.set_listening()
         self.status.setText("Listening...")
         self.listen_button.setEnabled(False)
         self.send_button.setEnabled(False)
@@ -699,6 +750,8 @@ class ChatWindow(QWidget):
         self.append_activity(
             f"[{time.strftime('%H:%M:%S')}] voice: {text}", "#f2c94c"
         )
+        self.avatar.set_error(detail=text[:60])
+        QTimer.singleShot(1500, self._avatar_clear_error)
 
     def on_voice_done(self) -> None:
         self.voice_worker = None
@@ -706,6 +759,7 @@ class ChatWindow(QWidget):
         self.send_button.setEnabled(self.worker is None)
         if self._state == "listening":
             self.set_assistant_state("idle")
+            self.avatar.set_idle()
             self.status.setText("Ready")
 
     def open_memory(self) -> None:
@@ -718,16 +772,45 @@ class ChatWindow(QWidget):
         self.append(settings.assistant_name, text)
         self.status.setText("Ready")
         self.set_assistant_state("speaking")
-        QTimer.singleShot(1500, self._finish_speaking)
+        self.avatar.set_success(detail=text[:60])
+        QTimer.singleShot(700, lambda: self.avatar.set_speaking(detail=text[:60]))
+        QTimer.singleShot(1600, self._avatar_idle_if_speaking)
+
+    def _avatar_idle_if_speaking(self) -> None:
+        if self.avatar.current_state == "speaking":
+            self.avatar.set_idle()
 
     def _finish_speaking(self) -> None:
         if self._state == "speaking":
             self.set_assistant_state("idle")
+            self.avatar.set_idle()
+
+    def _avatar_clear_error(self) -> None:
+        if self.avatar.current_state == "error":
+            self.avatar.set_idle()
+
+    def _avatar_idle_if_cancelled(self) -> None:
+        if self.avatar.current_state == "cancelled":
+            self.avatar.set_idle()
+
+    def _avatar_idle_if_success(self) -> None:
+        if self.avatar.current_state == "success":
+            self.avatar.set_idle()
+
+    def _avatar_idle_if_working(self) -> None:
+        if self.avatar.current_state == "working":
+            self.avatar.set_idle()
 
     def on_error(self, text: str) -> None:
         self.append(f"{settings.assistant_name} (error)", text)
         self.status.setText("Error")
         self.set_assistant_state("idle")
+        lowered = text.lower()
+        if "model" in lowered or "unavailable" in lowered or "ollama" in lowered:
+            self.avatar.set_offline(detail=text[:60])
+        else:
+            self.avatar.set_error(detail=text[:60])
+        QTimer.singleShot(1500, self._avatar_clear_error)
 
     def on_done(self) -> None:
         self.worker = None
@@ -735,6 +818,7 @@ class ChatWindow(QWidget):
         self.stop_button.setEnabled(False)
         if self._state == "thinking":
             self.set_assistant_state("idle")
+            self.avatar.set_idle()
 
     def closeEvent(self, event) -> None:
         if self.voice_worker is not None:
@@ -752,7 +836,7 @@ class ChatWindow(QWidget):
 
 
 def run_ui(
-    agent, pet: bool = False, hud: bool = False, dashboard: Any = None
+    agent, pet: bool = False, hud: bool = False, avatar: bool = False, dashboard: Any = None
 ) -> int:
     app = QApplication.instance() or QApplication([])
     window = ChatWindow(agent, auto_resume=True)
@@ -774,6 +858,9 @@ def run_ui(
 
     if hud:
         window.open_hud()
+
+    if settings.avatar_enabled or avatar:
+        window.open_avatar()
 
     from PySide6.QtWidgets import QSystemTrayIcon
 
@@ -800,6 +887,11 @@ def run_ui(
             emergency.activated.connect(window.emergency_stop)
             app.assistant_emergency_hotkey = emergency
             app.aboutToQuit.connect(emergency.close)
+
+            avatar_hotkey = GlobalHotkey(settings.avatar_hotkey, window.toggle_avatar)
+            avatar_hotkey.activated.connect(window.toggle_avatar)
+            app.assistant_avatar_hotkey = avatar_hotkey
+            app.aboutToQuit.connect(avatar_hotkey.close)
         except Exception as exc:
             window.status.setText(f"Hotkey unavailable: {exc}")
 
