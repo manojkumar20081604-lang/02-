@@ -18,9 +18,15 @@ EventCallback = Callable[[dict[str, Any]], None]
 
 
 class Agent:
-    def __init__(self, memory: Memory, registry: ToolRegistry):
+    def __init__(self, memory: Memory, registry: ToolRegistry, provider=None):
         self.memory = memory
         self.registry = registry
+        self.provider = provider
+
+    def _chat(self, messages, tools):
+        if self.provider is not None:
+            return self.provider.chat(messages, tools)
+        return llm.chat(messages, tools)
 
     def run(
         self,
@@ -31,6 +37,7 @@ class Agent:
         tool_query: str | None = None,
         save_history: bool = True,
         load_history: bool = True,
+        provider=None,
     ) -> str:
         cancel_event = cancel_event or threading.Event()
 
@@ -69,7 +76,11 @@ class Agent:
             definitions = self.registry.definitions(
                 short=True, query=tool_query or user_text, limit=12
             )
-            response = llm.chat(messages, definitions)
+            provider = provider or self.provider
+            if provider is not None:
+                response = provider.chat(messages, definitions)
+            else:
+                response = llm.chat(messages, definitions)
             if cancel_event.is_set():
                 return self._stopped(session, user_text, emit, save_history)
 
@@ -159,3 +170,51 @@ class Agent:
             self.memory.add_message(session, "assistant", answer)
         emit({"type": "cancelled"})
         return answer
+
+    def _final_answer(
+        self,
+        request: str,
+        observations: list[Observation],
+        cancel_event: threading.Event,
+        provider=None,
+    ) -> str:
+        if not observations:
+            return "I could not produce a result."
+
+        if len(observations) == 1:
+            return observations[0].output
+
+        lines = [
+            f"{item.index + 1}. {item.goal}: {item.output}"
+            for item in observations
+        ]
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "You are 02, a local desktop assistant. Write one concise final "
+                    "answer using only the step results below. Do not invent results. "
+                    "If a step is unverified, say so."
+                ),
+            },
+            {
+                "role": "user",
+                "content": f"Request: {request}\n\nStep results:\n" + "\n".join(lines),
+            },
+        ]
+
+        try:
+            if provider is not None:
+                response = provider.chat(messages, [])
+            else:
+                response = llm.chat(messages, [])
+            answer = strip_think(getattr(response.message, "content", "") or "").strip()
+        except ModelUnavailableError:
+            raise
+        except Exception as exc:
+            logger.warning("final answer synthesis failed: %s", exc)
+            answer = ""
+
+        if cancel_event.is_set():
+            return ""
+        return answer or "\n".join(lines)

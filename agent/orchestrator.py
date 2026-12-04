@@ -28,11 +28,12 @@ class Orchestrator:
         executor: Executor | None = None,
         max_attempts: int | None = None,
         max_seconds: float | None = None,
+        provider=None,
     ) -> None:
         self.memory = memory
         self.registry = registry
         self.planner = planner or Planner()
-        self.executor = executor or Executor(memory, registry)
+        self.executor = executor or Executor(memory, registry, provider=provider)
         self.max_attempts = max(
             1,
             min(
@@ -42,6 +43,7 @@ class Orchestrator:
         )
         self.max_seconds = max_seconds
         self.observer = Observer()
+        self.provider = provider
 
     def run(
         self,
@@ -50,6 +52,7 @@ class Orchestrator:
         event_callback: EventCallback | None = None,
         cancel_event: threading.Event | None = None,
         resume: dict[str, Any] | None = None,
+        provider=None,
     ) -> str:
         cancel_event = cancel_event or threading.Event()
         self.observer = Observer()
@@ -262,7 +265,7 @@ class Orchestrator:
                 break
 
         self.observer.observations.sort(key=lambda item: item.index)
-        answer = self._final_answer(user_text, self.observer.observations, cancel_event)
+        answer = self._final_answer(user_text, self.observer.observations, cancel_event, provider)
         if cancel_event.is_set():
             return self._finish(
                 session, user_text, "Stopped by user.", emit, "cancelled"
@@ -288,6 +291,7 @@ class Orchestrator:
         request: str,
         observations: list[Observation],
         cancel_event: threading.Event,
+        provider=None,
     ) -> str:
         if not observations:
             return "I could not produce a result."
@@ -315,7 +319,10 @@ class Orchestrator:
         ]
 
         try:
-            response = llm.chat(messages, [])
+            if provider is not None:
+                response = provider.chat(messages, [])
+            else:
+                response = llm.chat(messages, [])
             answer = strip_think(getattr(response.message, "content", "") or "").strip()
         except ModelUnavailableError:
             raise

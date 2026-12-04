@@ -9,8 +9,14 @@ EventCallback = Callable[[dict[str, Any]], None]
 
 
 class Executor:
-    def __init__(self, memory: Memory, registry: ToolRegistry) -> None:
-        self.agent = Agent(memory=memory, registry=registry)
+    def __init__(
+        self,
+        memory: Memory,
+        registry: ToolRegistry,
+        provider=None,
+    ) -> None:
+        self.agent = Agent(memory=memory, registry=registry, provider=provider)
+        self.provider = provider
 
     def run_step(
         self,
@@ -55,4 +61,5 @@ class Executor:
             tool_query=plan[index],
             save_history=False,
             load_history=False,
+            provider=self.provider,
         )

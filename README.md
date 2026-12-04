@@ -2,7 +2,7 @@
 
 A local-first desktop AI assistant for Windows. It chats, remembers facts and conversations, uses approved tools, reads the web, controls a few desktop actions, and can run with a terminal UI, a PySide6 chat window, a floating avatar, a command-center HUD, or voice.
 
-This follows the 12-phase master plan, with `DEX.txt` as the original build order. The current build covers the core brain, safety work, Phase 4 UI, Phase 6 agent engine, Phase 7 background tasks with time budgets, resume, natural-language controls, routines, quiet hours, and model-unavailable pause/retry, Phase 8 research and coding agents, Phase 9 browser and desktop control, Phase 10 HUD and avatar states, a workspace undo journal, voice, and plugins.
+This follows the 12-phase master plan, with `DEX.txt` as the original build order. The current build covers the core brain, safety work, Phase 4 UI, Phase 6 agent engine, Phase 7 background tasks with time budgets, resume, natural-language controls, routines, quiet hours, and model-unavailable pause/retry, Phase 8 research and coding agents, Phase 9 browser and desktop control, Phase 10 HUD and avatar states, Phase 11 agent organization and governance, Phase 12 release packaging, a workspace undo journal, voice, and plugins.
 
 ## Status
 
@@ -50,7 +50,7 @@ Done:
 - Optional semantic memory with ChromaDB or SQLite fallback
 - Optional phone dashboard with pairing key, rate-limited login, and expiring tokens
 - Release packaging: PyInstaller spec, icon generator, version resources, build script, and Inno Setup script
-- 162 pytest tests passing
+- 195 pytest tests passing
 
 Not built yet:
 
@@ -156,6 +156,35 @@ The floating avatar is draggable, always on top, and saves its position. It chan
 A system tray menu can show or hide the chat, open the command center or clipboard helper, toggle the avatar, hide all windows, or quit 02. `HUD_HOTKEY` controls the global hotkey, and `THEME_COLOR` accepts a hex accent color such as `#4da3ff`. Set `REDUCE_MOTION=true` to reduce avatar motion and blinking.
 
 The Clipboard helper shows the current clipboard and offers Translate, Summarise, Explain, or Fix. Selecting an action sends a prompt containing the copied text to 02; it does not send data anywhere except your local Ollama model and normal approved tools.
+
+## Skills system
+
+`skills/` contains reusable skill modules. Each skill declares its identity, allowed tools, safety level, instructions, and intensity mode (lite/full/ultra). Skills are loaded from `skills/` and operate through a context that provides tools, memory access, and an output callback — keeping skill logic separate from host adapters (CLI, PySide6, phone dashboard).
+
+Built-in skills include coding, code review, security audit, repository audit, technical debt tracking, research, Linux, news, open-source projects, anime/media research, and documentation. Each skill adapts its behavior to the configured intensity level (lite = minimal, full = standard, ultra = thorough).
+
+## Agent organization (`org/`)
+
+`org/` defines the agent organization layer on top of the existing agent engine. It defines agents, roles, goals, projects, tasks, assignments, dependencies, approvals, budgets, and activity events. Specialist agent definitions include researcher, coder, reviewer, tester, security auditor, documentation writer, and project manager.
+
+An agent adapter interface lets an agent run through the local Ollama provider or an external runtime when explicitly configured. The existing orchestrator (planner/executor/observer/verifier) is reused as the execution engine, with per-agent model settings, tool budgets, time budgets, retry limits, and model settings.
+
+## Governance & safety (`governance/`)
+
+`governance/` enforces safety policy for agents and skills:
+
+- **PolicyEngine**: checks whether a tool, website, repository, or command is allowed for a given agent based on its configured allowlists.
+- **BudgetEnforcer**: tracks per-agent tool-call counts and elapsed time, enforcing tool budgets, time budgets, and retry limits.
+- Approval records are stored with requester, action, reason, timestamp, and final result.
+- Argument redaction (`redact_arguments`) hides sensitive fields in logs and confirmation prompts.
+
+## Heartbeat & event-driven work (`heartbeat/`)
+
+`heartbeat/` provides a heartbeat monitor that records heartbeats to the database and dispatches trigger-based events. Supported triggers: startup, scheduled, interval, idle, file_change, task_completed, task_failed, and manual. The monitor respects quiet hours, cancellation, emergency stop, task budgets, and the one-task-at-a-time limit unless concurrency is explicitly enabled. Checkpoints are saved after planning and each step, and interrupted tasks resume safely without repeating completed destructive actions.
+
+## Personal knowledge & research
+
+Semantic memory (`brain/semantic_memory.py`) stores facts with embeddings using ChromaDB when available, falling back to a SQLite vector store with a deterministic embedding function. Research sources store source URL, title, publication date, retrieval time, quote, confidence, and verification status. Research reports cite sources and include a verification pass. Facts, quotes, summaries, and untrusted web content are clearly distinguished.
 
 ## Project layout
 

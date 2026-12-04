@@ -68,6 +68,24 @@ class AvatarController:
             "mouth": "small_smile",
             "description": "energetic while a tool or step runs",
         },
+        "researching": {
+            "loop": "searching",
+            "eyes": "scanning",
+            "mouth": "small_open",
+            "description": "researching and gathering sources",
+        },
+        "coding": {
+            "loop": "typing",
+            "eyes": "focused",
+            "mouth": "neutral",
+            "description": "writing code",
+        },
+        "reviewing": {
+            "loop": "examining",
+            "eyes": "narrowed",
+            "mouth": "neutral",
+            "description": "reviewing code or results",
+        },
         "confirming": {
             "loop": "questioning",
             "eyes": "tilted",

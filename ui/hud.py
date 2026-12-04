@@ -22,12 +22,15 @@ from config import settings
 from routines import schedule
 from ui.metrics import sample_metrics
 
+from brain.org_db import OrgStore
+
 
 class HudWindow(QWidget):
     def __init__(self, chat) -> None:
         super().__init__()
         self.chat = chat
         self.theme = settings.theme_color
+        self.store = OrgStore(chat.agent.memory)
         self.setWindowTitle(f"{settings.assistant_name} command center")
         self.resize(1080, 680)
         self.setAccessibleName(f"{settings.assistant_name} command center")
@@ -105,8 +108,28 @@ class HudWindow(QWidget):
         self.routines_table = self._make_table(
             ["ID", "Name", "Action", "Schedule", "Next run"], [0, 1, 2, 3, 4]
         )
+        self.projects_table = self._make_table(
+            ["ID", "Name", "Status", "Owner"], [0, 1, 2, 3]
+        )
+        self.agents_table = self._make_table(
+            ["ID", "Name", "Role", "Status"], [0, 1, 2, 3]
+        )
+        self.skills_table = self._make_table(
+            ["ID", "Name", "Safety", "Level"], [0, 1, 2, 3]
+        )
+        self.approvals_table = self._make_table(
+            ["ID", "Requester", "Action", "Status"], [0, 1, 2, 3]
+        )
+        self.budgets_table = self._make_table(
+            ["ID", "Agent", "Tool Budget", "Time Budget"], [0, 1, 2, 3]
+        )
         self.tabs.addTab(self.tasks_table, "Tasks")
         self.tabs.addTab(self.routines_table, "Routines")
+        self.tabs.addTab(self.projects_table, "Projects")
+        self.tabs.addTab(self.agents_table, "Agents")
+        self.tabs.addTab(self.skills_table, "Skills")
+        self.tabs.addTab(self.approvals_table, "Approvals")
+        self.tabs.addTab(self.budgets_table, "Budgets")
         self.tabs.setFixedWidth(370)
         body.addWidget(self.tabs)
 
@@ -212,6 +235,14 @@ class HudWindow(QWidget):
                 arguments = f"{arguments[:120]}..."
             self.append_transcript("tool", f"-> {name} {arguments}")
             self.avatar.set_working(detail=name)
+            if name in ("web_search", "read_web_page"):
+                self.avatar.set_researching(detail=name)
+            elif name in ("write_file", "propose_code_change", "apply_code_change"):
+                self.avatar.set_coding(detail=name)
+            elif name in ("propose_code_change", "fill_browser_form"):
+                self.avatar.set_reviewing(detail=name)
+            elif name in ("fill_browser_form",):
+                self.avatar.set_confirming(detail=name)
         elif kind == "tool_result":
             status = str(event.get("status", "done"))
             result = str(event.get("result", ""))
@@ -297,6 +328,16 @@ class HudWindow(QWidget):
             "listening": "#6fcf97",
             "thinking": "#f2c94c",
             "speaking": self.theme,
+            "working": "#ff9500",
+            "researching": "#7c3aed",
+            "coding": "#0ea5e9",
+            "reviewing": "#f472b6",
+            "confirming": "#fbbf24",
+            "success": "#22c55e",
+            "error": "#ef4444",
+            "cancelled": "#94a3b8",
+            "sleeping": "#64748b",
+            "offline": "#475569",
         }
         self.state_label.setText(state)
         self.state_label.setStyleSheet(
@@ -367,6 +408,81 @@ class HudWindow(QWidget):
                 item = QTableWidgetItem(value)
                 item.setToolTip(value)
                 self.routines_table.setItem(row, column, item)
+
+        # Projects
+        projects = self.store.list_projects()
+        self.projects_table.setRowCount(len(projects))
+        for row, project in enumerate(projects):
+            values = (
+                str(project["id"]),
+                str(project["name"]),
+                str(project["description"]),
+                str(project.get("owner_agent_id", "")),
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                self.projects_table.setItem(row, column, item)
+
+        # Agents
+        agents = self.store.list_agents()
+        self.agents_table.setRowCount(len(agents))
+        for row, agent in enumerate(agents):
+            values = (
+                str(agent["id"]),
+                str(agent["name"]),
+                str(agent["role"]),
+                str(agent.get("status", "idle")),
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                self.agents_table.setItem(row, column, item)
+
+        # Skills
+        skills = self.store.list_skills()
+        self.skills_table.setRowCount(len(skills))
+        for row, skill in enumerate(skills):
+            values = (
+                str(skill["id"]),
+                str(skill["name"]),
+                str(skill["safety_level"]),
+                str(skill["intensity_mode"]),
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                self.skills_table.setItem(row, column, item)
+
+        # Approvals
+        approvals = self.store.list_approvals()
+        self.approvals_table.setRowCount(len(approvals))
+        for row, approval in enumerate(approvals):
+            values = (
+                str(approval["id"]),
+                str(approval["requester_agent_id"]),
+                str(approval["action"]),
+                str(approval["status"]),
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                self.approvals_table.setItem(row, column, item)
+
+        # Budgets
+        budgets = self.store.list_agent_budgets()
+        self.budgets_table.setRowCount(len(budgets))
+        for row, budget in enumerate(budgets):
+            values = (
+                str(budget["id"]),
+                str(budget["agent_id"]),
+                str(budget["tool_budget"]),
+                str(budget["time_budget_seconds"]),
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                self.budgets_table.setItem(row, column, item)
 
     def toggle(self) -> None:
         if self.isVisible():

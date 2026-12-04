@@ -1,4 +1,5 @@
 import json
+import logging
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -7,6 +8,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from brain.semantic_memory import SemanticMemoryResult
+from brain.org_db import init_org_db
 
 
 def _now() -> str:
@@ -117,6 +119,11 @@ class Memory:
                 connection.execute(
                     "ALTER TABLE tasks ADD COLUMN interruptions INTEGER NOT NULL DEFAULT 0"
                 )
+
+        applied = init_org_db(self)
+        if applied:
+            logger = logging.getLogger(__name__)
+            logger.info("org/research migrations applied: %s", ", ".join(applied))
 
     def add_message(self, session: str, role: str, content: str) -> None:
         with self._open() as connection:
@@ -505,3 +512,130 @@ class Memory:
                 (routine_id,),
             )
             return cursor.rowcount > 0
+
+    # ---------- research sources ----------
+
+    def save_research_source(
+        self,
+        source_id: str,
+        url: str,
+        title: str = "",
+        publication_date: str | None = None,
+        retrieval_time: str | None = None,
+        quote: str = "",
+        confidence: float = 0.0,
+        verification_status: str = "unverified",
+    ) -> str:
+        now = retrieval_time or _now()
+        with self._open() as connection:
+            connection.execute(
+                """
+                INSERT INTO research_sources
+                    (id, url, title, publication_date, retrieval_time,
+                     quote, confidence, verification_status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    url=excluded.url,
+                    title=excluded.title,
+                    publication_date=excluded.publication_date,
+                    retrieval_time=excluded.retrieval_time,
+                    quote=excluded.quote,
+                    confidence=excluded.confidence,
+                    verification_status=excluded.verification_status,
+                    created_at=excluded.created_at
+                """,
+                (
+                    source_id,
+                    url,
+                    title,
+                    publication_date,
+                    now,
+                    quote,
+                    confidence,
+                    verification_status,
+                    now,
+                ),
+            )
+        return source_id
+
+    def list_research_sources(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._open() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM research_sources
+                ORDER BY retrieval_time DESC
+                LIMIT ?
+                """,
+                (max(1, min(limit, 200)),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_research_source(self, source_id: str) -> dict[str, Any] | None:
+        with self._open() as connection:
+            row = connection.execute(
+                "SELECT * FROM research_sources WHERE id = ?", (source_id,)
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    # ---------- research reports ----------
+
+    def save_research_report(
+        self,
+        report_id: str,
+        title: str,
+        content: str,
+        citations: list[dict[str, Any]] | None = None,
+        verification_pass: bool = False,
+    ) -> str:
+        now = _now()
+        with self._open() as connection:
+            connection.execute(
+                """
+                INSERT INTO research_reports
+                    (id, title, content, citations, verification_pass, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    title=excluded.title,
+                    content=excluded.content,
+                    citations=excluded.citations,
+                    verification_pass=excluded.verification_pass,
+                    created_at=excluded.created_at
+                """,
+                (
+                    report_id,
+                    title,
+                    content,
+                    json.dumps(citations or [], ensure_ascii=False),
+                    int(bool(verification_pass)),
+                    now,
+                ),
+            )
+        return report_id
+
+    def list_research_reports(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._open() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM research_reports
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                (max(1, min(limit, 200)),),
+            ).fetchall()
+        out = []
+        for row in rows:
+            row = dict(row)
+            row["citations"] = json.loads(row["citations"] or "[]")
+            out.append(row)
+        return out
+
+    def get_research_report(self, report_id: str) -> dict[str, Any] | None:
+        with self._open() as connection:
+            row = connection.execute(
+                "SELECT * FROM research_reports WHERE id = ?", (report_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        row = dict(row)
+        row["citations"] = json.loads(row["citations"] or "[]")
+        return row
