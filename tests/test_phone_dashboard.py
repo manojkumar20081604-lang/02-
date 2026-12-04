@@ -52,9 +52,8 @@ class PhoneDashboardTests(unittest.TestCase):
 
     def test_pairing_key_endpoint(self) -> None:
         status, body = self._request("GET", "/pairing-key")
-        self.assertEqual(status, 200)
-        self.assertEqual(body["pairing_key"], self.dashboard.pairing_key)
-        self.assertGreater(body["expires_at"], body.get("expires_at", 0) - 10)
+        self.assertEqual(status, 403)
+        self.assertIn("pairing key not available", body.get("error", ""))
 
     def test_login_invalid_key(self) -> None:
         status, _ = self._request("POST", "/login", {"pairing_key": "wrong"})

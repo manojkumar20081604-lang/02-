@@ -51,11 +51,10 @@ if (-not $SkipIcon) {
 # Step 4: Build with PyInstaller
 # ---------------------------------------------------------------------------
 if (-not $SkipBuild) {
-    Write-Host "Building 02 with PyInstaller..."
+Write-Host "Building 02 with PyInstaller..."
     & .venv\Scripts\python.exe -m PyInstaller `
         --noconfirm `
         --clean `
-        --specpath . `
         --distpath dist\02 `
         --workpath build\02 `
         02.spec

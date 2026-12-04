@@ -52,14 +52,12 @@ def _make_handler(dashboard: "PhoneDashboard"):
             parsed = urlparse(self.path)
             path = parsed.path
             if path == "/":
-                key = dashboard.pairing_key
                 page = f"""<!doctype html>
 <html>
 <head><meta charset="utf-8"><title>02 Phone Dashboard</title></head>
 <body>
 <h2>02 Phone Dashboard</h2>
-<p>Pairing key: <code>{html.escape(key)}</code></p>
-<p>Expires: {dashboard.pairing_expires_at}</p>
+<p>Open the 02 desktop app to see your pairing key.</p>
 <h3>Login</h3>
 <input id="key" placeholder="pairing key"><button onclick="login()">Login</button>
 <p id="login-status"></p>
@@ -92,11 +90,10 @@ async function send() {{
                 self.wfile.write(page.encode("utf-8"))
             elif path == "/pairing-key":
                 self._send_json(
-                    200,
+                    403,
                     {
-                        "pairing_key": dashboard.pairing_key,
-                        "expires_at": dashboard.pairing_expires_at,
-                        "ttl_seconds": 600,
+                        "error": "pairing key not available over network",
+                        "message": "Open the 02 desktop app to view your pairing key",
                     },
                 )
             elif path == "/chat/history":

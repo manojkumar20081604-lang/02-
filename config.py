@@ -257,7 +257,7 @@ def _env_path(name: str, default: Path) -> Path:
     raw = os.getenv(name)
     path = Path(raw) if raw else default
     if not path.is_absolute():
-        path = ROOT / path
+        path = app_root() / path
     return path
 
 

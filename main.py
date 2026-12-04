@@ -223,6 +223,14 @@ def main() -> None:
     args = parser.parse_args()
 
     setup_logging()
+
+    if args.diagnose:
+        from config import diagnose_environment, format_diagnostic_report
+
+        findings = diagnose_environment()
+        console.print(format_diagnostic_report(findings))
+        sys.exit(0)
+
     online, models = llm.health()
     if not online:
         console.print(f"[red]Ollama offline:[/red] {models[0] if models else 'unknown error'}")
@@ -237,13 +245,6 @@ def main() -> None:
         )
 
     agent, memory = build_agent()
-
-    if args.diagnose:
-        from config import diagnose_environment, format_diagnostic_report
-
-        findings = diagnose_environment()
-        console.print(format_diagnostic_report(findings))
-        sys.exit(0)
 
     dashboard = None
     if settings.phone_dashboard_enabled or args.phone_dashboard:
@@ -268,7 +269,7 @@ def main() -> None:
     if args.clear:
         memory.clear_session(args.session)
 
-    if args.ui or args.pet or args.hud:
+    if args.ui or args.pet or args.hud or args.avatar:
         try:
             from ui.window import run_ui
         except ImportError as exc:

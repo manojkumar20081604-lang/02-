@@ -1,3 +1,5 @@
+import calendar
+import calendar
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -82,7 +84,10 @@ def _monthly(value: str) -> tuple[int, time]:
 def _add_month(value: datetime) -> datetime:
     year = value.year + (1 if value.month == 12 else 0)
     month = 1 if value.month == 12 else value.month + 1
-    return value.replace(year=year, month=month)
+    # Clamp day to last day of month (e.g., Jan 31 -> Feb 28)
+    last_day = calendar.monthrange(year, month)[1]
+    day = min(value.day, last_day)
+    return value.replace(year=year, month=month, day=day)
 
 
 def next_run(schedule: str, when_value: str, after: datetime) -> datetime | None:
