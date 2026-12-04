@@ -229,7 +229,7 @@ class ChatWindow(QWidget):
         self.tasks = TaskRunner(
             self.agent.memory,
             self.agent.registry,
-            on_event=self._emit_task_event,
+            on_event=lambda task_id, event: self.task_events.event.emit((task_id, event)),
         )
         for tool in task_tools(self.tasks):
             self.agent.registry.register(tool)
