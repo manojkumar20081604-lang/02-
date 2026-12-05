@@ -15,7 +15,15 @@ No Node/npm is required: the UI is plain HTML/CSS/JS and uses Tauri's global API
 - Tauri commands:
   - `get_assistant_state`
   - `set_assistant_state`
-- Tauri event: `assistant-state-changed`
+  - `get_ollama_status` — local Ollama models via http://localhost:11434/api/tags
+  - `get_docker_status` — running containers via `docker ps`
+  - `get_github_summary` — local git status and workflow count
+  - `request_assistant_action` — safe actions auto-execute; risky actions emit `action-confirmation-required`
+- Tauri events:
+  - `assistant-state-changed` — assistant state transitions
+  - `system-metrics-updated` — 1-second hardware telemetry (CPU, RAM, GPU, VRAM, network, ping)
+  - `action-confirmation-required` — risky action awaiting user confirmation
+  - `action-completed` — safe action executed
 - Dual-window frontend:
   - **Main window** — glassmorphism desktop interface with avatar, state badge, HUD cards per assistant state, and a transition log
   - **Notch window** — frameless, always-on-top ambient presence (click-through when collapsed, draggable handle, double-click to collapse/expand)
@@ -201,6 +209,36 @@ while let Ok(event) = transitions.recv().await {
 ```
 
 Slow subscribers receive `RecvError::Lagged(n)`; re-read `engine.current()` to resynchronize.
+
+## Telemetry and service commands
+
+### System metrics (1-second loop)
+
+A background telemetry loop collects hardware and network metrics every second
+and emits them as a `system-metrics-updated` Tauri event:
+
+- CPU load %
+- RAM used/total (GB)
+- NVIDIA GPU utilization % and VRAM used/total (GB) via `nvidia-smi` CLI (graceful fallback to `None`)
+- Network RX/TX bytes per second
+- ICMP ping to 1.1.1.1 (ms)
+
+Requires the `sysinfo` and `reqwest` crates (both in `Cargo.toml`).
+
+### Local service status
+
+Read-only Tauri commands for checking local services:
+
+- `get_ollama_status` — queries http://localhost:11434/api/tags for active models; returns `Offline` if unreachable
+- `get_docker_status` — runs `docker ps --format "{{.Names}}"`; returns `Offline` if `docker` is missing or the daemon isn't running
+- `get_github_summary` — local git branch, dirty status, recent commit count, and (if `gh` is authenticated) workflow run count
+
+### Action guardrail
+
+`request_assistant_action(action)` classifies actions as safe or risky:
+
+- **Safe** (`launch_steam`, `open_terminal`, `open_editor`, `query_status`, `ping`) — auto-executed via `std::process::Command`, then emits `action-completed`
+- **Risky** (anything containing `stop`, `kill`, `rm`, `delete`, `destroy`, etc.) — emits `action-confirmation-required` with the action and reason, awaiting user confirmation
 
 ## Transition policy
 
