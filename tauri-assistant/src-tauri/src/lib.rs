@@ -1,0 +1,40 @@
+pub mod assistant;
+
+use tauri::Manager;
+
+use assistant::engine;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let engine = engine::spawn(app.handle().clone());
+
+            // Backend-side consumer. It proves the broadcast bus works even
+            // when no webview is listening; replace with logging/persistence.
+            let mut transitions = engine.subscribe();
+            let _ = tauri::async_runtime::spawn(async move {
+                loop {
+                    match transitions.recv().await {
+                        Ok(event) => println!(
+                            "[assistant] {:?} -> {:?} ({})",
+                            event.from, event.to, event.reason
+                        ),
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                            eprintln!("[assistant] subscriber lagged; skipped {skipped} transitions");
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+
+            app.manage(engine);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            assistant::commands::get_assistant_state,
+            assistant::commands::set_assistant_state
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running the Tauri application");
+}

@@ -1,0 +1,43 @@
+name: tauri-assistant
+
+on:
+  push:
+    paths:
+      - "tauri-assistant/**"
+      - ".github/workflows/tauri-assistant.yml"
+  pull_request:
+    paths:
+      - "tauri-assistant/**"
+      - ".github/workflows/tauri-assistant.yml"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: compile and test (Windows, Rust 1.92)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: tauri-assistant/src-tauri
+    steps:
+      - uses: actions/checkout@v4
+
+      # Tauri 2.13 declares rust-version = "1.92", so pin the declared MSRV.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.92.0
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tauri-assistant/src-tauri
+
+      - name: Cargo metadata (lockfile consistency)
+        run: cargo metadata --locked --format-version 1 --no-deps
+
+      - name: Cargo test
+        run: cargo test --locked --all-targets
+
+      - name: Cargo build
+        run: cargo build --locked
