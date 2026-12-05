@@ -1,94 +1,95 @@
-const { invoke } = window.__TAURI__.core;
-const { listen } = window.__TAURI__.event;
+/* ============================================================
+   Main window controller — desktop surface.
+   Initialises StateManager, renders the avatar with state
+   glow, builds HUD cards, and logs transitions.
+   ============================================================ */
 
-const currentEl = document.querySelector("#current");
-const eventsEl = document.querySelector("#events");
-const emptyEl = document.querySelector("#empty");
-const countEl = document.querySelector("#count");
+import { stateManager } from "./state-manager.js";
+import { buildHUDGrid, STATE_CONFIGS } from "./hud-cards.js";
 
-let transitionCount = 0;
+const STATES = ["idle", "listening", "thinking", "speaking", "working", "interrupted"];
 
-function renderState(state) {
-  currentEl.textContent = state;
-  currentEl.dataset.state = state;
+const els = {
+  status: document.getElementById("main-status"),
+  avatarWrap: document.querySelector(".avatar-glow") || null,
+  eventList: document.getElementById("event-list"),
+  btnNotch: document.getElementById("btn-notch-open"),
+  btnNotify: document.getElementById("btn-notify"),
+};
+
+function setStatus(text) {
+  if (els.status) els.status.textContent = text;
 }
 
-function addEvent(event) {
-  transitionCount += 1;
-  countEl.textContent = String(transitionCount);
-  emptyEl.hidden = true;
-
-  const item = document.createElement("li");
-
-  const route = document.createElement("span");
-  route.className = "route";
-  route.textContent = `${event.from} → ${event.to}`;
-
-  const reason = document.createElement("span");
-  reason.className = "reason";
-  reason.textContent = event.reason;
-
-  const time = document.createElement("time");
-  const timestamp = new Date(event.atMs);
-  time.dateTime = timestamp.toISOString();
-  time.textContent = timestamp.toLocaleTimeString();
-
-  item.append(route, reason, time);
-  eventsEl.prepend(item);
+function setAvatarGlow(state) {
+  if (!els.avatarWrap) return;
+  els.avatarWrap.className = "avatar-glow";
+  if (state) els.avatarWrap.classList.add(`state-${state}`);
 }
 
-async function requestState(state, reason = "ui-button") {
-  try {
-    // The event listener below owns rendering and logging, so a transition
-    // initiated here is not recorded twice.
-    await invoke("set_assistant_state", {
-      nextState: state,
-      reason,
-    });
-  } catch (error) {
-    console.error("[assistant] transition rejected:", error);
-    window.alert(String(error));
+function renderLog(log) {
+  if (!els.eventList) return;
+  els.eventList.innerHTML = "";
+  for (const entry of log) {
+    const li = document.createElement("li");
+    const route = document.createElement("span");
+    route.className = "route";
+    route.textContent = `${entry.from ?? "—"} → ${entry.to ?? "—"}`;
+    const reason = document.createElement("span");
+    reason.className = "reason";
+    reason.textContent = entry.reason ?? "";
+    const time = document.createElement("time");
+    time.className = "time";
+    const ts = entry.atMs ? new Date(entry.atMs) : new Date();
+    time.dateTime = ts.toISOString();
+    time.textContent = ts.toLocaleTimeString();
+    li.append(route, reason, time);
+    els.eventList.prepend(li);
   }
 }
 
-const sleep = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
-
-async function runDemo(button) {
-  if (button.disabled) return;
-
-  button.disabled = true;
-  const sequence = ["listening", "thinking", "speaking", "idle"];
-
+async function openNotch() {
   try {
-    for (const state of sequence) {
-      await requestState(state, "demo-sequence");
-      await sleep(700);
+    const { WebviewWindow } = window.__TAURI__.core;
+    // Notch window is declared in tauri.conf.json; open it by label.
+    const notch = WebviewWindow.getByLabel("notch");
+    if (notch) {
+      await notch.show();
+      await notch.setFocus();
+    } else {
+      console.warn("[main] notch window label not found");
     }
-  } finally {
-    button.disabled = false;
+  } catch (err) {
+    console.error("[main] could not open notch:", err);
   }
 }
 
-let sawTransition = false;
-
-// Register before the initial fetch so no transition is missed after mount.
-await listen("assistant-state-changed", (event) => {
-  sawTransition = true;
-  renderState(event.payload.to);
-  addEvent(event.payload);
-});
-
-// If an event beat the initial read, it is newer than the returned snapshot.
-const initialState = await invoke("get_assistant_state");
-if (!sawTransition) {
-  renderState(initialState);
+async function sendNotify() {
+  try {
+    await stateManager.transition("listening", "notify-button");
+  } catch (_) {}
 }
 
-// Only expose the controls once the listener and initial state are ready.
-document.querySelectorAll("button[data-state]").forEach((button) => {
-  button.addEventListener("click", () => requestState(button.dataset.state));
-});
+async function init() {
+  await stateManager.init();
 
-document.querySelector("#demo").addEventListener("click", (event) => {
-  runDemo(event.currentTarget);
-});
+  setStatus(stateManager.getState());
+  setAvatarGlow(stateManager.getState());
+  renderLog(stateManager.getLog());
+
+  // React to every backend transition.
+  stateManager.onStateChange((state, log) => {
+    setStatus(state);
+    setAvatarGlow(state);
+    renderLog(log);
+  });
+
+  // Build HUD cards for all assistant states.
+  buildHUDGrid("hud-grid", STATES);
+
+  // Window controls.
+  if (els.btnNotch) els.btnNotch.addEventListener("click", openNotch);
+  if (els.btnNotify) els.btnNotify.addEventListener("click", sendNotify);
+}
+
+init();

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Assistant Notch</title>
+    <link rel="stylesheet" href="./notch.css" />
+  </head>
+  <body>
+    <div id="notch">
+      <div class="collapse-handle" id="collapse-handle">⋮</div>
+      <div class="notch-body">
+        <div class="avatar-glow" id="avatar-wrap">
+          <img src="./assets/avatar.png" alt="Assistant" class="avatar" />
+        </div>
+        <div class="state-label" id="state-label">Idle</div>
+        <div class="controls">
+          <button class="glass-btn" id="btn-expand">Expand</button>
+          <button class="glass-btn" id="btn-collapse">Collapse</button>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="./notch.js"></script>
+  </body>
+</html>

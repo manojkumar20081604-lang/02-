@@ -11,12 +11,28 @@
     "windows": [
       {
         "label": "main",
-        "title": "Assistant State",
-        "width": 960,
-        "height": 720,
-        "minWidth": 560,
-        "minHeight": 520,
-        "resizable": true
+        "title": "Assistant",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 800,
+        "minHeight": 600,
+        "resizable": true,
+        "transparent": true,
+        "decorations": false
+      },
+      {
+        "label": "notch",
+        "title": "Assistant Notch",
+        "width": 340,
+        "height": 140,
+        "minWidth": 260,
+        "minHeight": 80,
+        "resizable": false,
+        "alwaysOnTop": true,
+        "transparent": true,
+        "decorations": false,
+        "skipTaskbar": true,
+        "focus": false
       }
     ],
     "security": {

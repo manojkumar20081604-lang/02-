@@ -3,47 +3,41 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Assistant State</title>
+    <title>Assistant</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <main class="shell">
-      <header class="hero">
-        <p class="eyebrow">Tauri v2 backend demo</p>
-        <h1>Assistant State</h1>
-        <p id="current" class="current" data-state="idle">idle</p>
-        <p class="hint">
-          The Rust engine owns this state. Buttons send commands; every accepted
-          transition is broadcast to Rust subscribers and emitted to this webview.
-        </p>
+    <div id="app">
+      <!-- Desktop glassmorphism interface -->
+      <header class="desktop-header">
+        <div class="brand">
+          <img src="./assets/avatar.png" alt="Assistant" class="avatar" />
+          <div class="brand-text">
+            <h1>Assistant</h1>
+            <span class="status-badge" id="main-status">Idle</span>
+          </div>
+        </div>
+        <div class="window-controls">
+          <button class="win-btn glass-btn" id="btn-notch-open">Notch</button>
+          <button class="win-btn glass-btn" id="btn-notify">Notify</button>
+        </div>
       </header>
 
-      <section class="controls" aria-label="Request a state transition">
-        <button type="button" data-state="idle">Idle</button>
-        <button type="button" data-state="listening">Listening</button>
-        <button type="button" data-state="thinking">Thinking</button>
-        <button type="button" data-state="speaking">Speaking</button>
-        <button type="button" data-state="interrupted">Interrupted</button>
-        <button type="button" data-state="working">Working</button>
-      </section>
+      <main class="desktop-main">
+        <!-- HUD Cards -->
+        <section class="hud-grid" id="hud-grid"></section>
+      </main>
 
-      <section class="demo">
-        <button type="button" id="demo" class="demo-button">
-          Run a demo sequence
-        </button>
-        <span class="demo-note">idle → listening → thinking → speaking → idle</span>
-      </section>
-
-      <section class="log" aria-live="polite">
-        <div class="log-head">
-          <h2>Transitions</h2>
-          <span id="count" class="count">0</span>
+      <footer class="desktop-footer">
+        <div class="transition-log glass-panel" id="transition-log">
+          <h3>Transitions</h3>
+          <ol id="event-list"></ol>
         </div>
-        <ol id="events"></ol>
-        <p id="empty" class="empty">No transitions yet.</p>
-      </section>
-    </main>
+      </footer>
+    </div>
 
+    <script type="module" src="./state-manager.js"></script>
+    <script type="module" src="./hud-cards.js"></script>
     <script type="module" src="./main.js"></script>
   </body>
 </html>

@@ -16,7 +16,13 @@ No Node/npm is required: the UI is plain HTML/CSS/JS and uses Tauri's global API
   - `get_assistant_state`
   - `set_assistant_state`
 - Tauri event: `assistant-state-changed`
-- Frontend that listens, renders the state, and can drive a demo sequence
+- Dual-window frontend:
+  - **Main window** — glassmorphism desktop interface with avatar, state badge, HUD cards per assistant state, and a transition log
+  - **Notch window** — frameless, always-on-top ambient presence (click-through when collapsed, draggable handle, double-click to collapse/expand)
+- Glassmorphism + Neumorphism styling (backdrop blur, translucent panels, soft embossed buttons)
+- `StateManager` bridge connecting both surfaces to `AssistantState` via the `assistant-state-changed` Tauri event and `get_assistant_state`/`set_assistant_state` commands
+- State-specific coloured glows on the avatar (idle, listening, thinking, speaking, working, interrupted)
+- Interactive HUD cards that request transitions from the Rust backend
 - Unit tests for transitions, the bus, and the engine loop
 
 ## Directory structure
@@ -26,8 +32,15 @@ tauri-assistant/
 ├── README.md
 ├── .gitignore
 ├── ui/
+│   ├── assets/
+│   │   └── README.md        # place your avatar image here as avatar.png
+│   ├── hud-cards.js
 │   ├── index.html
 │   ├── main.js
+│   ├── notch.css
+│   ├── notch.html
+│   ├── notch.js
+│   ├── state-manager.js
 │   └── styles.css
 └── src-tauri/
     ├── Cargo.toml
