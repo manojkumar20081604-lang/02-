@@ -30,19 +30,19 @@ pub async fn set_assistant_state(
 
 /// Query the local Ollama service.
 #[tauri::command]
-pub fn get_ollama_status() -> services::OllamaStatus {
+pub async fn get_ollama_status() -> services::OllamaStatus {
     services::get_ollama_status()
 }
 
 /// Query running Docker containers via `docker ps`.
 #[tauri::command]
-pub fn get_docker_status() -> services::DockerStatus {
+pub async fn get_docker_status() -> services::DockerStatus {
     services::get_docker_status()
 }
 
 /// Query local GitHub repository status.
 #[tauri::command]
-pub fn get_github_summary() -> services::GitHubStatus {
+pub async fn get_github_summary() -> services::GitHubStatus {
     services::get_github_summary()
 }
 

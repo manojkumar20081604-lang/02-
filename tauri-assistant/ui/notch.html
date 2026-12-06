@@ -8,18 +8,226 @@
   </head>
   <body>
     <div id="notch">
-      <div class="collapse-handle" id="collapse-handle">⋮</div>
-      <div class="notch-body">
-        <div class="avatar-glow" id="avatar-wrap">
-          <img src="./assets/avatar.png" alt="Assistant" class="avatar" />
+      <!-- Top bar -->
+      <header class="notch-header">
+        <div class="status-row">
+          <div class="status-pill" id="status-pill" data-state="idle">
+            <span class="status-indicator"></span>
+            <span class="status-text" id="status-text">Idle</span>
+          </div>
+          <div class="avatar-wrap" id="avatar-wrap">
+            <img src="./assets/avatar.png" alt="Assistant" class="avatar" />
+            <div class="avatar-pulse" id="avatar-pulse"></div>
+          </div>
+          <button class="glass-btn" id="btn-edit">
+            <span class="btn-icon">⚙</span>
+            <span class="btn-label">Edit</span>
+          </button>
         </div>
-        <div class="state-label" id="state-label">Idle</div>
-        <div class="controls">
-          <button class="glass-btn" id="btn-expand">Expand</button>
-          <button class="glass-btn" id="btn-collapse">Collapse</button>
+        <div class="top-controls">
+          <button class="glass-btn" id="btn-mute">
+            <span class="btn-icon">🔊</span>
+            <span class="btn-label">Mute</span>
+          </button>
+          <button class="glass-btn" id="btn-hud">
+            <span class="btn-icon">📊</span>
+            <span class="btn-label">HUD</span>
+          </button>
+          <button class="glass-btn toggle active" id="btn-mode">
+            <span class="btn-icon">⌨</span>
+            <span class="btn-label">Chat</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Bento grid -->
+      <main class="bento" id="bento">
+        <!-- Top row -->
+        <section class="bento-card bento-square" id="card-ollama">
+          <div class="card-header">
+            <span class="card-icon">🦙</span>
+            <span class="card-title">Ollama</span>
+            <span class="card-badge" id="badge-ollama">—</span>
+          </div>
+          <div class="card-body">
+            <div class="metric-label">Local Models</div>
+            <div class="metric-value" id="val-ollama">—</div>
+            <div class="metric-sub" id="sub-ollama">checking…</div>
+          </div>
+          <div class="card-footer">
+            <button class="glass-btn small" id="btn-ollama-refresh">Refresh</button>
+          </div>
+        </section>
+
+        <section class="bento-card bento-square" id="card-docker">
+          <div class="card-header">
+            <span class="card-icon">🐳</span>
+            <span class="card-title">Docker</span>
+            <span class="card-badge" id="badge-docker">—</span>
+          </div>
+          <div class="card-body">
+            <div class="metric-label">Containers</div>
+            <div class="metric-value" id="val-docker">0</div>
+            <div class="metric-sub" id="sub-docker">checking…</div>
+          </div>
+        </section>
+
+        <section class="bento-card bento-square" id="card-steam">
+          <div class="card-header">
+            <span class="card-icon">🎮</span>
+            <span class="card-title">Steam</span>
+            <span class="card-badge" id="badge-steam">off</span>
+          </div>
+          <div class="card-body">
+            <div class="metric-label">Gaming Focus</div>
+            <div class="metric-value" id="val-steam">—</div>
+            <div class="metric-sub" id="sub-steam">idle</div>
+          </div>
+          <div class="card-footer">
+            <button class="glass-btn small accent" id="btn-steam-toggle">Launch</button>
+          </div>
+        </section>
+
+        <section class="bento-card bento-square" id="card-github">
+          <div class="card-header">
+            <span class="card-icon">🐙</span>
+            <span class="card-title">GitHub</span>
+            <span class="card-badge" id="badge-github">—</span>
+          </div>
+          <div class="card-body">
+            <div class="metric-label">Branch</div>
+            <div class="metric-value" id="val-github">—</div>
+            <div class="metric-sub" id="sub-github">checking…</div>
+          </div>
+        </section>
+
+        <!-- Bottom row -->
+        <section class="bento-card bento-square" id="card-gpu">
+          <div class="card-header">
+            <span class="card-icon">🟢</span>
+            <span class="card-title">GPU / VRAM</span>
+            <span class="card-badge" id="badge-gpu">—</span>
+          </div>
+          <div class="card-body">
+            <div class="metric-label">Utilization</div>
+            <div class="metric-value" id="val-gpu">—%</div>
+            <div class="metric-sub" id="sub-gpu">VRAM: — / — GB</div>
+          </div>
+        </section>
+
+        <section class="bento-card bento-square" id="card-cpu">
+          <div class="card-header">
+            <span class="card-icon">⚡</span>
+            <span class="card-title">CPU / RAM</span>
+            <span class="card-badge" id="badge-cpu">—</span>
+          </div>
+          <div class="card-body">
+            <div class="metric-label">CPU Load</div>
+            <div class="metric-value" id="val-cpu">—%</div>
+            <div class="metric-sub" id="sub-cpu">RAM: — / — GB</div>
+          </div>
+        </section>
+
+        <section class="bento-card bento-square" id="card-net">
+          <div class="card-header">
+            <span class="card-icon">🌐</span>
+            <span class="card-title">Net / Ping</span>
+            <span class="card-badge" id="badge-net">—</span>
+          </div>
+          <div class="card-body">
+            <div class="metric-label">Ping</div>
+            <div class="metric-value" id="val-ping">— ms</div>
+            <div class="metric-sub" id="sub-net">RX/TX: — KB/s</div>
+          </div>
+        </section>
+
+        <section class="bento-card bento-square" id="card-companion">
+          <div class="card-header">
+            <span class="card-icon">💖</span>
+            <span class="card-title">02 Companion</span>
+            <span class="card-badge" id="badge-companion">idle</span>
+          </div>
+          <div class="card-body">
+            <div class="metric-label">Focus Mode</div>
+            <div class="metric-value" id="val-companion">—</div>
+            <div class="metric-sub" id="sub-companion">standby</div>
+          </div>
+          <div class="card-footer">
+            <button class="glass-btn small accent" id="btn-companion-focus">Focus</button>
+          </div>
+        </section>
+
+        <!-- Right side: tall vertical card -->
+        <section class="bento-card bento-tall" id="card-media">
+          <div class="card-header">
+            <span class="card-icon">🎬</span>
+            <span class="card-title">Media & Watchlist</span>
+          </div>
+          <div class="card-body tall-body">
+            <div class="media-list">
+              <div class="media-item">
+                <span class="media-dot"></span>
+                <span class="media-text">Anime feed: new episode</span>
+              </div>
+              <div class="media-item">
+                <span class="media-dot"></span>
+                <span class="media-text">Tech news: AI release</span>
+              </div>
+              <div class="media-item">
+                <span class="media-dot"></span>
+                <span class="media-text">Open-source: PR merged</span>
+              </div>
+            </div>
+            <div class="media-controls">
+              <button class="glass-btn small">⏯</button>
+              <button class="glass-btn small">⏭</button>
+              <button class="glass-btn small">🔊</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right side: tall accent button -->
+        <section class="bento-card bento-tall bento-accent" id="card-listen">
+          <div class="card-body tall-accent-body">
+            <div class="accent-icon">🎤</div>
+            <div class="accent-label">02 Listen</div>
+            <div class="accent-sub">Command mode</div>
+          </div>
+        </section>
+
+        <!-- Right side: bottom-right square -->
+        <section class="bento-card bento-square" id="card-dev">
+          <div class="card-header">
+            <span class="card-icon">💻</span>
+            <span class="card-title">Dev Launcher</span>
+            <span class="card-badge" id="badge-dev">—</span>
+          </div>
+          <div class="card-body">
+            <div class="metric-label">Quick Tools</div>
+            <div class="metric-value" id="val-dev">—</div>
+            <div class="metric-sub" id="sub-dev">standby</div>
+          </div>
+          <div class="card-footer">
+            <button class="glass-btn small" id="btn-dev-terminal">Terminal</button>
+            <button class="glass-btn small" id="btn-dev-editor">Editor</button>
+          </div>
+        </section>
+      </main>
+
+      <!-- Risky action confirmation card -->
+      <div id="confirm-card" class="confirm-card hidden">
+        <div class="confirm-body">
+          <div class="confirm-icon">⚠</div>
+          <div class="confirm-title">Confirm Action</div>
+          <div class="confirm-message" id="confirm-message">Perform <strong id="confirm-action">?</strong>?</div>
+          <div class="confirm-actions">
+            <button class="glass-btn small deny" id="btn-confirm-deny">Deny</button>
+            <button class="glass-btn small accent confirm" id="btn-confirm-approve">Approve</button>
+          </div>
         </div>
       </div>
     </div>
+
     <script type="module" src="./notch.js"></script>
   </body>
 </html>
