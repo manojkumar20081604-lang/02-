@@ -39,3 +39,9 @@ pub fn get_ollama_status() -> services::OllamaStatus {
 pub fn get_docker_status() -> services::DockerStatus {
     services::get_docker_status()
 }
+
+/// Query local GitHub repository status.
+#[tauri::command]
+pub fn get_github_summary() -> services::GitHubStatus {
+    services::get_github_summary()
+}

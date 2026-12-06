@@ -54,3 +54,24 @@ pub fn get_docker_status() -> DockerStatus {
         error: None,
     }
 }
+
+/// Result of checking local GitHub repository status.
+#[derive(Debug, Clone, Serialize)]
+pub struct GitHubStatus {
+    pub status: String,
+    pub current_branch: Option<String>,
+    pub is_dirty: Option<bool>,
+    pub recent_commit_count: usize,
+    pub error: Option<String>,
+}
+
+/// Query local git repository status.
+pub fn get_github_summary() -> GitHubStatus {
+    GitHubStatus {
+        status: "checking".to_string(),
+        current_branch: None,
+        is_dirty: None,
+        recent_commit_count: 0,
+        error: None,
+    }
+}

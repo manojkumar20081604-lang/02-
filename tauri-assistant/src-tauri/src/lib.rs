@@ -37,7 +37,8 @@ pub fn run() {
             assistant::commands::get_assistant_state,
             assistant::commands::set_assistant_state,
             assistant::commands::get_ollama_status,
-            assistant::commands::get_docker_status
+            assistant::commands::get_docker_status,
+            assistant::commands::get_github_summary
         ])
         .run(tauri::generate_context!())
         .expect("error while running the Tauri application");
