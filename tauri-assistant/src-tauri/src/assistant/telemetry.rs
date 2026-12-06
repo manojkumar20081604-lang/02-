@@ -80,13 +80,16 @@ fn ping_ms() -> Option<u64> {
 /// Falls back to `None` when `nvidia-smi` is not installed or no NVIDIA GPU
 /// is present. Memory values are reported in GiB.
 fn nvidia_smi() -> (Option<f32>, Option<f64>, Option<f64>) {
-    let output = run_cmd_stdout(
+    let output = match run_cmd_stdout(
         "nvidia-smi",
         &[
             "--query-gpu=utilization.gpu,memory.used,memory.total",
             "--format=csv,noheader,nounits",
         ],
-    )?;
+    ) {
+        Some(o) => o,
+        None => return (None, None, None),
+    };
 
     let line = output.lines().next()?;
     let parts: Vec<&str> = line.split(',').collect();
