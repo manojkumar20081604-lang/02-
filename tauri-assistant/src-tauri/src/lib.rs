@@ -2,7 +2,7 @@ pub mod assistant;
 
 use tauri::Manager;
 
-use assistant::engine;
+use assistant::{engine, spawn_telemetry, telemetry::TELEMETRY_EVENT};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -29,6 +29,8 @@ pub fn run() {
                     }
                 }
             });
+
+            spawn_telemetry(app.handle().clone());
 
             app.manage(engine);
             Ok(())
