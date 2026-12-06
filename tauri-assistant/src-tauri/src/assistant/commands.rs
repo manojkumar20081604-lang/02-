@@ -1,7 +1,6 @@
-use tauri::{AppHandle, State};
+use tauri::State;
 
 use super::engine::EngineHandle;
-use super::services;
 use super::state::{AssistantState, StateTransition};
 
 /// Read the authoritative state from the engine actor.
@@ -32,25 +31,4 @@ pub async fn set_assistant_state(
 #[tauri::command]
 pub fn get_ollama_status() -> services::OllamaStatus {
     services::get_ollama_status()
-}
-
-/// Query running Docker containers via `docker ps`.
-#[tauri::command]
-pub fn get_docker_status() -> services::DockerStatus {
-    services::get_docker_status()
-}
-
-/// Query local git / GitHub repository status.
-#[tauri::command]
-pub fn get_github_summary() -> services::GitHubStatus {
-    services::get_github_summary()
-}
-
-/// Request an assistant action.
-#[tauri::command]
-pub async fn request_assistant_action(
-    app: AppHandle,
-    action: String,
-) -> Result<services::ActionResult, String> {
-    services::request_assistant_action(app, action).await
 }
