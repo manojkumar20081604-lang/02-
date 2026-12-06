@@ -207,17 +207,19 @@ pub fn get_github_summary() -> GitHubStatus {
         .ok()
         .and_then(|o| o.status.success().then_some(()))
         .and_then(|_| {
-            String::from_utf8_lossy(
-                &Command::new("git")
-                    .args(["branch", "--show-current"])
-                    .output()
-                    .ok()?
-                    .stdout,
-            )
-            .trim()
-            .to_string()
+            Command::new("git")
+                .args(["branch", "--show-current"])
+                .output()
+                .ok()
         })
-        .filter(|s| !s.is_empty());
+        .and_then(|o| {
+            let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if s.is_empty() {
+                None
+            } else {
+                Some(s)
+            }
+        });
 
     // Working-tree dirty check.
     let is_dirty = Command::new("git")
