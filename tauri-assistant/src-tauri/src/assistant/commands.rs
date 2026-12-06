@@ -26,9 +26,3 @@ pub async fn set_assistant_state(
         .await
         .map_err(|error| error.to_string())
 }
-
-/// Query the local Ollama service.
-#[tauri::command]
-pub fn get_ollama_status() -> services::OllamaStatus {
-    services::get_ollama_status()
-}

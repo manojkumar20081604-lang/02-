@@ -35,8 +35,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             assistant::commands::get_assistant_state,
-            assistant::commands::set_assistant_state,
-            assistant::commands::get_ollama_status
+            assistant::commands::set_assistant_state
         ])
         .run(tauri::generate_context!())
         .expect("error while running the Tauri application");
