@@ -24,7 +24,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Tauri 2.13 declares rust-version = "1.92", so pin the declared MSRV.
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.92.0
@@ -32,9 +31,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: tauri-assistant/src-tauri
-
-      - name: Cargo update (regenerate lockfile)
-        run: cargo update
 
       - name: Cargo metadata (lockfile consistency)
         run: cargo metadata --locked --format-version 1 --no-deps
