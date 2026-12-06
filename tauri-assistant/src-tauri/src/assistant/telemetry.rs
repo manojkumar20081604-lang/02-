@@ -115,17 +115,17 @@ pub fn spawn(app: AppHandle) {
         let mut prev_time: u64 = 0;
 
         loop {
-            sys.refresh_cpu(sysinfo::CpuRefreshKind::everything());
+            sys.refresh_cpu_list(sysinfo::CpuRefreshKind::everything());
             sys.refresh_memory();
             networks.refresh();
 
-            let cpu_load_percent = sys.global_cpu_info().cpu_usage();
+            let cpu_load_percent = sys.global_cpu_usage();
             let ram_used_gb = bytes_to_gb(sys.used_memory());
             let ram_total_gb = bytes_to_gb(sys.total_memory());
 
             let mut rx = 0u64;
             let mut tx = 0u64;
-            for (_, network) in networks.iter() {
+            for (_, network) in &networks {
                 rx += network.received();
                 tx += network.transmitted();
             }
