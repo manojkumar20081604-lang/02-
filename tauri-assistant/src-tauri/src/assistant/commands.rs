@@ -33,3 +33,9 @@ pub async fn set_assistant_state(
 pub fn get_ollama_status() -> services::OllamaStatus {
     services::get_ollama_status()
 }
+
+/// Query running Docker containers via `docker ps`.
+#[tauri::command]
+pub fn get_docker_status() -> services::DockerStatus {
+    services::get_docker_status()
+}

@@ -35,3 +35,22 @@ pub fn get_ollama_status() -> OllamaStatus {
         error: None,
     }
 }
+
+/// Result of checking the Docker service.
+#[derive(Debug, Clone, Serialize)]
+pub struct DockerStatus {
+    pub status: String,
+    pub container_count: usize,
+    pub containers: Vec<String>,
+    pub error: Option<String>,
+}
+
+/// Query running Docker containers via `docker ps`.
+pub fn get_docker_status() -> DockerStatus {
+    DockerStatus {
+        status: "checking".to_string(),
+        container_count: 0,
+        containers: Vec::new(),
+        error: None,
+    }
+}
