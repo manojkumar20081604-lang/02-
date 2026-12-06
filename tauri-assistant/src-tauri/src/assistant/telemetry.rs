@@ -54,8 +54,10 @@ fn parse_ping_ms(output: &str) -> Option<u64> {
     for line in output.lines() {
         let idx = line.find("time=")?;
         let rest = &line[idx + 5..];
+        // Stop at the first non-digit character (this truncates the decimal
+        // part of values like "12.345" so u64 parsing succeeds).
         let end = rest
-            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .find(|c: char| !c.is_ascii_digit())
             .unwrap_or(rest.len());
         return rest[..end].parse::<u64>().ok();
     }

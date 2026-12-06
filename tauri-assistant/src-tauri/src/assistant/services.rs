@@ -4,8 +4,6 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
-use super::engine::EngineHandle;
-
 /// Tauri events emitted by the action guardrail.
 pub const ACTION_CONFIRMATION_REQUIRED: &str = "action-confirmation-required";
 pub const ACTION_COMPLETED: &str = "action-completed";
@@ -186,7 +184,7 @@ pub fn get_docker_status() -> DockerStatus {
 /// Falls back gracefully when not inside a git repository.
 pub fn get_github_summary() -> GitHubStatus {
     // Detect the repository root from the current working directory.
-    let git_dir = match Command::new("git").args(["rev-parse", "--show-toplevel"]).output() {
+    let _git_dir = match Command::new("git").args(["rev-parse", "--show-toplevel"]).output() {
         Ok(o) if o.status.success() => {
             String::from_utf8_lossy(&o.stdout).trim().to_string()
         }
