@@ -82,8 +82,6 @@ impl Default for GitHubStatus {
 }
 
 /// Query Ollama at http://localhost:11434/api/tags to list active local models.
-///
-/// Returns `Offline` when the daemon is unreachable or the request fails.
 pub async fn get_ollama_status() -> OllamaStatus {
     let url = "http://localhost:11434/api/tags";
     let client = match reqwest::Client::new() {
@@ -101,13 +99,13 @@ pub async fn get_ollama_status() -> OllamaStatus {
         Ok(response) if response.status().is_success() => {
             match response.json::<serde_json::Value>().await {
                 Ok(json) => {
-                    let models = json
+                    let models: Vec<String> = json
                         .get("models")
                         .and_then(|m| m.as_array())
                         .map(|arr| {
                             arr.iter()
                                 .filter_map(|m| m.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()))
-                                .collect::<Vec<_>>()
+                                .collect()
                         })
                         .unwrap_or_default();
                     OllamaStatus {
@@ -141,8 +139,6 @@ pub async fn get_ollama_status() -> OllamaStatus {
 }
 
 /// Query running Docker containers via `docker ps`.
-///
-/// Returns `Offline` when `docker` is not installed or the daemon is not running.
 pub fn get_docker_status() -> DockerStatus {
     let output = match Command::new("docker")
         .args(["ps", "--format", "{{.Names}}"])
@@ -184,106 +180,98 @@ pub fn get_docker_status() -> DockerStatus {
     }
 }
 
-/// Query local git repository status and, when a `gh` CLI token is available,
-/// recent GitHub workflow run count.
-///
-/// Falls back gracefully when not inside a git repository.
+/// Query local git repository status.
 pub fn get_github_summary() -> GitHubStatus {
     // Detect the repository root from the current working directory.
-    let _git_dir = match Command::new("git").args(["rev-parse", "--show-toplevel"]).output() {
-        Ok(o) if o.status.success() => {
-            String::from_utf8_lossy(&o.stdout).trim().to_string()
-        }
-        _ => {
+    let git_output = match Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+    {
+        Ok(o) => o,
+        Err(_) => {
             return GitHubStatus {
                 status: ServiceStatus::Offline,
                 current_branch: None,
                 is_dirty: None,
                 recent_commit_count: 0,
                 workflow_run_count: None,
-                error: Some("not inside a git repository".to_string()),
+                error: Some("git command unavailable".to_string()),
             };
         }
     };
 
+    if !git_output.status.success() {
+        return GitHubStatus {
+            status: ServiceStatus::Offline,
+            current_branch: None,
+            is_dirty: None,
+            recent_commit_count: 0,
+            workflow_run_count: None,
+            error: Some("not inside a git repository".to_string()),
+        };
+    }
+
     // Current branch.
-    let current_branch = Command::new("git")
+    let current_branch = match Command::new("git")
         .args(["branch", "--show-current"])
         .output()
-        .ok()
-        .and_then(|o| o.status.success().then_some(()))
-        .and_then(|_| {
-            Command::new("git")
-                .args(["branch", "--show-current"])
-                .output()
-                .ok()
-        })
-        .and_then(|o| {
+    {
+        Ok(o) if o.status.success() => {
             let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
             if s.is_empty() {
                 None
             } else {
                 Some(s)
             }
-        });
+        }
+        _ => None,
+    };
 
     // Working-tree dirty check.
-    let is_dirty = Command::new("git")
-        .args(["status", "--porcelain"])
-        .output()
-        .ok()
-        .map(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty());
+    let is_dirty = match Command::new("git").args(["status", "--porcelain"]).output() {
+        Ok(o) => o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty(),
+        _ => false,
+    };
 
     // Recent commit count (last 50 on current branch).
-    let recent_commit_count = Command::new("git")
+    let recent_commit_count = match Command::new("git")
         .args(["rev-list", "--count", "--max-count=50", "HEAD"])
         .output()
-        .ok()
-        .and_then(|o| o.status.success().then_some(()))
-        .and_then(|_| {
-            String::from_utf8_lossy(
-                &Command::new("git")
-                    .args(["rev-list", "--count", "--max-count=50", "HEAD"])
-                    .output()
-                    .ok()?
-                    .stdout,
-            )
-            .trim()
-            .parse::<usize>()
-            .ok()
-        })
-        .unwrap_or(0);
+    {
+        Ok(o) if o.status.success() => {
+            let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            s.parse::<usize>().unwrap_or(0)
+        }
+        _ => 0,
+    };
 
     // Recent GitHub workflow run count via `gh` CLI if authenticated.
-    let workflow_run_count = Command::new("gh")
+    let workflow_run_count = if Command::new("gh")
         .args(["auth", "status"])
         .output()
-        .ok()
-        .and_then(|o| o.status.success().then_some(()))
-        .and_then(|_| {
-            Command::new("gh")
-                .args(["run", "list", "--limit", "1", "--json", "databaseId"])
-                .output()
-                .ok()
-        })
-        .and_then(|o| o.status.success().then_some(()))
-        .and_then(|_| {
-            String::from_utf8_lossy(
-                &Command::new("gh")
-                    .args(["run", "list", "--limit", "100", "--json", "databaseId"])
-                    .output()
-                    .ok()?
-                    .stdout,
-            )
-            .parse::<serde_json::Value>()
-            .ok()
-        })
-        .and_then(|json| json.as_array().map(|arr| arr.len()));
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+    {
+        match Command::new("gh")
+            .args(["run", "list", "--limit", "100", "--json", "databaseId"])
+            .output()
+        {
+            Ok(o) if o.status.success() => {
+                String::from_utf8_lossy(&o.stdout)
+                    .parse::<serde_json::Value>()
+                    .ok()
+                    .and_then(|json| json.as_array().map(|arr| arr.len()))
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
 
     GitHubStatus {
         status: ServiceStatus::Online,
         current_branch,
-        is_dirty,
+        is_dirty: Some(is_dirty),
         recent_commit_count,
         workflow_run_count,
         error: None,
@@ -358,7 +346,10 @@ fn execute_safe_action(action: &str) -> Result<String, String> {
         }
         "open_editor" => {
             if cfg!(target_os = "windows") {
-                Command::new("cmd").args(["/c", "notepad"]).spawn().map_err(|e| format!("failed to open editor: {e}"))?;
+                Command::new("cmd")
+                    .args(["/c", "notepad"])
+                    .spawn()
+                    .map_err(|e| format!("failed to open editor: {e}"))?;
             } else {
                 Command::new("editor").spawn().map_err(|e| format!("failed to open editor: {e}"))?;
             }
@@ -370,9 +361,6 @@ fn execute_safe_action(action: &str) -> Result<String, String> {
 }
 
 /// Request an assistant action.
-///
-/// Safe actions are auto-executed; risky actions emit an
-/// `action-confirmation-required` event and await user confirmation.
 pub async fn request_assistant_action(
     app: tauri::AppHandle,
     action: String,
