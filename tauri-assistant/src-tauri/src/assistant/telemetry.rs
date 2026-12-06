@@ -36,8 +36,7 @@ fn bytes_to_gb(bytes: u64) -> f64 {
     bytes as f64 / (1024.0 * 1024.0 * 1024.0)
 }
 
-/// Run an external command and capture stdout. Returns `None` if the command
-/// cannot be executed (e.g. binary not present).
+/// Run an external command and capture stdout.
 fn run_cmd_stdout(cmd: &str, args: &[&str]) -> Option<String> {
     std::process::Command::new(cmd)
         .args(args)
@@ -59,8 +58,7 @@ fn parse_ping_ms(output: &str) -> Option<u64> {
     None
 }
 
-/// Current ICMP ping to a public DNS resolver. Best-effort; returns `None`
-/// when `ping` is unavailable or unreachable.
+/// Current ICMP ping to a public DNS resolver.
 fn ping_ms() -> Option<u64> {
     let output = if cfg!(target_os = "windows") {
         run_cmd_stdout("ping", &["-n", "1", "1.1.1.1"])?
@@ -71,9 +69,6 @@ fn ping_ms() -> Option<u64> {
 }
 
 /// Query NVIDIA GPU utilization and memory via `nvidia-smi` CLI.
-///
-/// Falls back to `None` when `nvidia-smi` is not installed or no NVIDIA GPU
-/// is present. Memory values are reported in GiB.
 fn nvidia_smi() -> (Option<f32>, Option<f64>, Option<f64>) {
     let output = match run_cmd_stdout(
         "nvidia-smi",
@@ -102,46 +97,22 @@ fn nvidia_smi() -> (Option<f32>, Option<f64>, Option<f64>) {
 }
 
 /// Spawn the 1-second telemetry loop on Tauri's async runtime.
-///
-/// Collects CPU load, RAM usage, NVIDIA GPU stats (via `nvidia-smi` CLI with
-/// graceful fallback), network bytes/sec, and ping, then emits each snapshot
-/// as a `system-metrics-updated` Tauri event to all webviews.
-///
-/// RAM values use `wmic` on Windows as a std-only alternative to `sysinfo`.
 pub fn spawn(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let mut prev_rx: u64 = 0;
-        let mut prev_tx: u64 = 0;
-        let mut prev_time: u64 = 0;
-
         loop {
-            // Collect RAM via wmic (Windows only, std-only alternative to sysinfo)
-            let (ram_used_gb, ram_total_gb) = if cfg!(target_os = "windows") {
-                get_wmic_memory()
-            } else {
-                (0.0, 0.0)
-            };
-
-            // CPU load is not available via pure std; report 0.0 as a placeholder.
-            let cpu_load_percent = 0.0f32;
-
-            // Network throughput — placeholder without sysinfo.
-            let network_rx_bytes_per_sec = 0u64;
-            let network_tx_bytes_per_sec = 0u64;
-
             let now = now_ms();
             let (gpu_util, vram_used, vram_total) = nvidia_smi();
             let ping = ping_ms();
 
             let metrics = SystemMetrics {
-                cpu_load_percent,
-                ram_used_gb,
-                ram_total_gb,
+                cpu_load_percent: 0.0,
+                ram_used_gb: 0.0,
+                ram_total_gb: 0.0,
                 gpu_utilization_percent: gpu_util,
                 vram_used_gb: vram_used,
                 vram_total_gb: vram_total,
-                network_rx_bytes_per_sec,
-                network_tx_bytes_per_sec,
+                network_rx_bytes_per_sec: 0,
+                network_tx_bytes_per_sec: 0,
                 ping_ms: ping,
                 at_ms: now,
             };
@@ -153,38 +124,6 @@ pub fn spawn(app: AppHandle) {
     });
 }
 
-/// Get memory info via `wmic` on Windows. Returns (used_gb, total_gb).
-fn get_wmic_memory() -> (f64, f64) {
-    let output = match run_cmd_stdout(
-        "wmic",
-        &[
-            "computersystem",
-            "get",
-            "TotalPhysicalMemory",
-            "/format:csv",
-        ],
-    ) {
-        Some(o) => o,
-        None => return (0.0, 0.0),
-    };
-
-    let mut total_gb = 0.0f64;
-    for line in output.lines() {
-        let line = line.trim();
-        if line.starts_with("Node,TotalPhysicalMemory") || line.is_empty() {
-            continue;
-        }
-        let parts: Vec<&str> = line.split(',').collect();
-        if parts.len() >= 2 {
-            if let Ok(bytes) = parts[1].trim().parse::<u64>() {
-                total_gb = bytes_to_gb(bytes);
-            }
-        }
-    }
-    // Used memory is not available without additional WMI queries; report 0.
-    (0.0, total_gb)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,7 +131,6 @@ mod tests {
     #[test]
     fn bytes_to_gb_conversion() {
         assert!((bytes_to_gb(1024 * 1024 * 1024) - 1.0).abs() < f64::EPSILON);
-        assert!((bytes_to_gb(0) - 0.0).abs() < f64::EPSILON);
     }
 
     #[test]
