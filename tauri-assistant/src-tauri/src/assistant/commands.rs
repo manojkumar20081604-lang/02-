@@ -45,3 +45,12 @@ pub fn get_docker_status() -> services::DockerStatus {
 pub fn get_github_summary() -> services::GitHubStatus {
     services::get_github_summary()
 }
+
+/// Request an assistant action.
+#[tauri::command]
+pub async fn request_assistant_action(
+    app: tauri::AppHandle,
+    action: String,
+) -> Result<services::ActionResult, String> {
+    services::request_assistant_action(app, action).await
+}
