@@ -1,6 +1,7 @@
 use tauri::State;
 
 use super::engine::EngineHandle;
+use super::services;
 use super::state::{AssistantState, StateTransition};
 
 /// Read the authoritative state from the engine actor.
@@ -25,4 +26,10 @@ pub async fn set_assistant_state(
         )
         .await
         .map_err(|error| error.to_string())
+}
+
+/// Query the local Ollama service.
+#[tauri::command]
+pub fn get_ollama_status() -> services::OllamaStatus {
+    services::get_ollama_status()
 }
