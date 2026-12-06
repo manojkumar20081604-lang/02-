@@ -1,3 +1,4 @@
 fn main() {
-    tauri_build::build()
+    // No code generation needed; tauri::generate_context!() and
+    // tauri::generate_handler!() handle configuration at compile time.
 }
