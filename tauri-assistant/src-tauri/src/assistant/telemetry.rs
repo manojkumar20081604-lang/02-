@@ -91,7 +91,10 @@ fn nvidia_smi() -> (Option<f32>, Option<f64>, Option<f64>) {
         None => return (None, None, None),
     };
 
-    let line = output.lines().next()?;
+    let line = match output.lines().next() {
+        Some(l) => l,
+        None => return (None, None, None),
+    };
     let parts: Vec<&str> = line.split(',').collect();
     if parts.len() < 3 {
         return (None, None, None);
