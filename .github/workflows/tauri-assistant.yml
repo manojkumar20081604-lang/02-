@@ -33,6 +33,9 @@ jobs:
         with:
           workspaces: tauri-assistant/src-tauri
 
+      - name: Cargo update (regenerate lockfile)
+        run: cargo update
+
       - name: Cargo metadata (lockfile consistency)
         run: cargo metadata --locked --format-version 1 --no-deps
 

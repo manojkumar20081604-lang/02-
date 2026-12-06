@@ -81,60 +81,57 @@ impl Default for GitHubStatus {
     }
 }
 
-/// Query Ollama at http://localhost:11434/api/tags to list active local models.
-pub async fn get_ollama_status() -> OllamaStatus {
-    let url = "http://localhost:11434/api/tags";
-    let client = match reqwest::Client::new() {
-        Ok(c) => c,
+/// Query the local Ollama service by checking if the ollama process is running.
+///
+/// On Windows uses `tasklist`; on Unix uses `ps`. Returns `Offline` when the
+/// process is not found.
+pub fn get_ollama_status() -> OllamaStatus {
+    let (cmd, args) = if cfg!(target_os = "windows") {
+        ("tasklist", &["/FI", "IMAGENAME eq ollama.exe" as &str])
+    } else {
+        ("ps", &["-A" as &str])
+    };
+
+    let output = match Command::new(cmd).args(args).output() {
+        Ok(o) => o,
         Err(e) => {
             return OllamaStatus {
                 status: ServiceStatus::Offline,
                 models: Vec::new(),
                 model_count: 0,
-                error: Some(format!("failed to create http client: {e}")),
+                error: Some(format!("failed to run {cmd}: {e}")),
             };
         }
     };
-    match client.get(url).timeout(Duration::from_secs(3)).send().await {
-        Ok(response) if response.status().is_success() => {
-            match response.json::<serde_json::Value>().await {
-                Ok(json) => {
-                    let models: Vec<String> = json
-                        .get("models")
-                        .and_then(|m| m.as_array())
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|m| m.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    OllamaStatus {
-                        status: ServiceStatus::Online,
-                        model_count: models.len(),
-                        models,
-                        error: None,
-                    }
-                }
-                Err(e) => OllamaStatus {
-                    status: ServiceStatus::Offline,
-                    models: Vec::new(),
-                    model_count: 0,
-                    error: Some(format!("failed to parse ollama response: {e}")),
-                },
-            }
+
+    if !output.status.success() {
+        return OllamaStatus {
+            status: ServiceStatus::Offline,
+            models: Vec::new(),
+            model_count: 0,
+            error: Some(format!("{cmd} returned non-zero exit status")),
+        };
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let is_running = stdout
+        .lines()
+        .any(|line| line.to_ascii_lowercase().contains("ollama"));
+
+    if is_running {
+        OllamaStatus {
+            status: ServiceStatus::Online,
+            models: Vec::new(),
+            model_count: 0,
+            error: None,
         }
-        Ok(response) => OllamaStatus {
+    } else {
+        OllamaStatus {
             status: ServiceStatus::Offline,
             models: Vec::new(),
             model_count: 0,
-            error: Some(format!("ollama returned status {}", response.status())),
-        },
-        Err(e) => OllamaStatus {
-            status: ServiceStatus::Offline,
-            models: Vec::new(),
-            model_count: 0,
-            error: Some(format!("ollama unreachable: {e}")),
-        },
+            error: Some("ollama process not found".to_string()),
+        }
     }
 }
 
