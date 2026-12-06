@@ -86,12 +86,18 @@ impl Default for GitHubStatus {
 /// Returns `Offline` when the daemon is unreachable or the request fails.
 pub async fn get_ollama_status() -> OllamaStatus {
     let url = "http://localhost:11434/api/tags";
-    match reqwest::Client::new()
-        .get(url)
-        .timeout(Duration::from_secs(3))
-        .send()
-        .await
-    {
+    let client = match reqwest::Client::new() {
+        Ok(c) => c,
+        Err(e) => {
+            return OllamaStatus {
+                status: ServiceStatus::Offline,
+                models: Vec::new(),
+                model_count: 0,
+                error: Some(format!("failed to create http client: {e}")),
+            };
+        }
+    };
+    match client.get(url).timeout(Duration::from_secs(3)).send().await {
         Ok(response) if response.status().is_success() => {
             match response.json::<serde_json::Value>().await {
                 Ok(json) => {
